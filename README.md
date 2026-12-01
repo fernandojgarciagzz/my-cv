@@ -13,7 +13,7 @@ Personal portfolio and creative hub for Fernando García — Engineer, Product M
 | [`index.html`](index.html) | Main portfolio — galaxy hero, tagline with three proof numbers, agent morph, then one chapter per section: about, experience, skills, tools, education, hobbies, books, dashboards, contact |
 | [`playground.html`](playground.html) | AI Agent Runner — an endless-runner game with keyboard and touch/swipe controls |
 | [`music.html`](music.html) | Roho — a custom music player for original tracks with vinyl aesthetics and MediaSession API |
-| [`dashboards.html`](dashboards.html) | Live data dashboards (e.g., The AI Race — benchmarks, pricing, and capabilities across top AI companies) |
+| [`dashboards.html`](dashboards.html) | Live data dashboards (e.g., The AI Race — capability, price, usage and compute across top AI labs) |
 
 ## Features
 
