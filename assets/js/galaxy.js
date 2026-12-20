@@ -492,8 +492,7 @@ void main() {
     }
     function precheck() {
         if (!isGL2 && !gl.getExtension('OES_standard_derivatives')) return false;
-        // compile it the way three.js will: GLSL ES 3.00 on WebGL2, where derivatives are built in
-        var src = (isGL2 ? '#version 300 es\n#define varying in\n#define texture2D texture\n#define textureCube texture\nout highp vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\n' : '#extension GL_OES_standard_derivatives : enable\n') + 'precision highp float;\n' + defines() + GLSL_COMMON + GLSL_TRACE;
+        var src = (isGL2 ? '' : '#extension GL_OES_standard_derivatives : enable\n') + 'precision highp float;\n' + defines() + GLSL_COMMON + GLSL_TRACE;
         var sh = gl.createShader(gl.FRAGMENT_SHADER);
         gl.shaderSource(sh, src); gl.compileShader(sh);
         var ok = gl.getShaderParameter(sh, gl.COMPILE_STATUS) || gl.isContextLost();
