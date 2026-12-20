@@ -242,7 +242,7 @@
                 '    float rad = 0.05 + 0.15 * h;',
                 '    float a2 = ang + uTime * 1.1 + h * 0.5;',
                 '    q = vec3(cos(a2) * rad, dn * h, sin(a2) * rad) + aRandom * (0.2 + 0.15 * h);',
-                '    fade = 1.0 - h / 6.2; tcol = 1.0;',
+                '    fade = (1.0 - h / 6.2) * smoothstep(0.4, 1.1, h); tcol = 1.0;',   // fade in where each jet particle is reborn, instead of popping in
                 '  }',
                 '  float ex = uExplode * uExplode;',
                 '  q += normalize(q + vec3(0.001, 0.0, 0.0)) * ex * 18.0 + aRandom * ex * 12.0;',
@@ -254,30 +254,46 @@
                 '  vec3 axis = uBH / Dl; vec3 dir = pv / Ds;',
                 '  float cb = clamp(dot(dir, axis), -1.0, 1.0); float beta = acos(cb);',
                 '  float Dls = Ds - Dl;',
-                '  float tE2 = max(0.0, 2.0 * uRs * Dls / (Dl * Ds));',
+                '  float DlsS = Dls * smoothstep(0.0, 0.6, Dls);',                          // soft start: lensing fades in as matter passes behind the hole, with no corner in its path
+                '  float tE2 = 2.0 * uRs * DlsS / (Dl * Ds);',
                 '  float root = sqrt(beta * beta + 4.0 * tE2);',
                 '  float theta = uSecondary > 0.5 ? 0.5 * (beta - root) : 0.5 * (beta + root);',
                 '  vec3 perp = dir - axis * cb; float pl = length(perp);',
                 '  vec3 pn = pl > 1e-4 ? perp / pl : normalize(cross(axis, vec3(0.0, 1.0, 0.0)));',
                 '  float shadowAng = atan(uShadow, Dl);',
-                '  float behind = Ds > Dl * cb ? 1.0 : 0.0;',
+                // how far behind the hole's plane this matter is, as a smooth 0..1 instead of a hard flag: matter
+                // that spirals through the plane (the jets, the plunge) used to jump between the ring and the
+                // shadow's face as it crossed
+                '  float behind = smoothstep(-0.1, 1.0, Ds - Dl * cb);',
                 '  float inShadow = abs(theta) < shadowAng ? 1.0 : 0.0;',
                 // light from behind that would land inside the shadow piles up at its edge instead (the photon
                 // ring), fading the deeper it came from; light from in front simply crosses the disc
                 '  float visible = 1.0;',
-                '  if (behind > 0.5 && inShadow > 0.5) {',
-                '    float ath = abs(theta); float sgn = theta < 0.0 ? -1.0 : 1.0;',
-                '    fade *= 0.25 + 0.75 * smoothstep(0.0, shadowAng, ath);',
-                '    theta = sgn * (shadowAng * 1.02 + (shadowAng - ath) * 0.3);',
+                '  if (behind > 0.0) {',
+                '    float ath = abs(theta); float sgn = (theta < 0.0 || uSecondary > 0.5) ? -1.0 : 1.0;',   // the second image is always on the far side
+                // continuous at the rim: just outside it the image is held at the ring, so nothing jumps as it crosses
+                // a smooth maximum of the two rules (pushed out to the ring from inside, held at the ring just
+                // outside it), so paths bend round the rim instead of kinking where one rule hands over to the other
+                '    float xa = ath / shadowAng - 1.02; float xb = 0.3 * (1.0 - ath / shadowAng);',
+                '    float thB = shadowAng * (1.02 + 0.5 * (xa + xb + sqrt((xa - xb) * (xa - xb) + 0.0025)));',
+                '    float fB = inShadow > 0.5 ? 0.25 + 0.75 * smoothstep(0.0, shadowAng, ath) : 1.0;',
+                // matter almost straight behind the hole: its image would race around the ring (its angle swings
+                // as fast as speed / offset), which reads as dots zipping round the edge. Let it fade out there.
+                '    fB *= smoothstep(0.3, 0.6, beta / shadowAng);',
+                '    theta = sgn * mix(ath, thB, uSecondary > 0.5 ? 1.0 : behind);',              // the second image always sits at the ring
+                '    fade *= mix(1.0, fB, behind);',
                 '  }',
                 // matter in front of the hole: keep the void dark, but ramp the dimming in from the rim so the band
                 // crossing the shadow has no step where it enters (in front of the shadow, nothing really dims)
-                '  if (inShadow > 0.5 && behind < 0.5) {',
+                '  if (inShadow > 0.5 && behind < 1.0) {',
                 '    float deep = smoothstep(shadowAng, shadowAng * 0.55, abs(theta));',
-                '    if (aKind > 1.5 && aKind < 2.5) fade *= mix(1.0, 0.02, deep);',
-                '    if (aKind < 0.5) fade *= mix(1.0, (1.0 - plungeK) * 0.55, deep);',
+                '    float fF = 1.0;',
+                '    if (aKind > 1.5 && aKind < 2.5) fF = mix(1.0, 0.02, deep);',
+                '    if (aKind < 0.5) fF = mix(1.0, (1.0 - plungeK) * 0.55, deep);',
+                '    fade *= mix(fF, 1.0, behind);',
                 '  }',
                 '  if (uSecondary > 0.5 && tE2 <= 0.0) visible = 0.0;',
+                '  if (uSecondary > 0.5) fade *= smoothstep(0.15, 0.6, behind) * smoothstep(0.0, 0.25, Dls);',                                 // the second image only exists for matter behind the hole: it fades in as matter crosses, never pops
                 // the photon ring is a glow, not a wire: near the shadow edge, jitter the angle a little and use
                 // bigger, dimmer points
                 '  float edgeK = 1.0 - smoothstep(0.0, 0.42 * shadowAng, abs(abs(theta) - shadowAng * 1.08));',
@@ -470,7 +486,7 @@
         return l ? (c ? 'lightClaude' : 'light') : (c ? 'darkClaude' : 'dark');
     }
     function mk() { return { inside: new THREE.Color(), outside: new THREE.Color(), star: new THREE.Color(), dust: new THREE.Color(), gOp: 1, sOp: 0.85, dOp: 0.5 }; }
-    var cur = mk(), tgt = mk(), glowTheme = 1, glowTgt = 1, GLOW_K = 0.14;
+    var cur = mk(), tgt = mk(), glowTheme = 1, glowTgt = 1, GLOW_K = 0.2;
     function setTarget() {
         var t = THEMES[themeKey()];
         tgt.inside.set(t.inside); tgt.outside.set(t.outside); tgt.star.set(t.star); tgt.dust.set(t.dust);
