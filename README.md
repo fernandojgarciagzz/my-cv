@@ -17,7 +17,7 @@ Personal portfolio and creative hub for Fernando García — Engineer, Product M
 
 ## Features
 
-- **Space layer** — a Three.js spiral galaxy (60k particles, 22k on mobile) and a twinkling star field on a fixed canvas behind the whole page. Scroll drives the camera: the galaxy is the hero, then pulls back and settles behind the chapters. Static SVG stars when WebGL is unavailable
+- **Space layer** — a ray-traced spinning (Kerr) black hole on a fixed canvas behind the whole page: every pixel's light ray follows an exact Kerr geodesic, with a redshifted, beamed accretion disc, a lensed star field and Milky Way, HDR bloom, filmic tone mapping and adaptive resolution. Falls back to the previous particle version (`galaxy-particles.js`) where the shader can't run. Scroll drives the camera: the galaxy is the hero, then pulls back and settles behind the chapters. Static SVG stars when WebGL is unavailable
 - **Dark-first** with light mode, persisted across all pages (localStorage key `theme`)
 - **Claude Mode** — flipping the record switches the page and the galaxy to a warm amber palette
 - **One typographic system** — Space Grotesk for display, Inter for text, a six-step type scale defined as CSS custom properties, one accent color per theme
@@ -73,7 +73,8 @@ my-cv/
     playground.spec.js
   assets/
     js/
-      galaxy.js       # Space layer: spiral galaxy + star field, scroll-driven camera, theme-aware
+      galaxy.js       # Space layer: ray-traced black hole + lensed sky, scroll-driven camera, theme-aware
+      galaxy-particles.js # Previous particle black hole, loaded only as a fallback
       extras.js       # Easter eggs (vinyl + Claude Mode, robot runner, reader) — loaded after first paint
       showcase.js     # Agent showcase: scroll-driven 4-form point cloud morph — lazy-loaded
   *.mp3               # Original music tracks (Roho album)
