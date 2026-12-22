@@ -68,13 +68,13 @@
 
     /* ── Particle positions: black hole or galaxy ─────────────────────── */
     var FORM = 'blackhole';
-    var smallScreen = isMobile || window.innerWidth * window.innerHeight < 600000;   // a phone on its side is wider than 768px but still a small screen: same grain budget as a phone
+    var smallScreen = isMobile || window.innerWidth * window.innerHeight < 600000;   // a phone on its side is wider than 768px but still a small screen
     var BASE_COUNT = isMobile ? 18000 : (smallScreen ? 40000 : 60000);                                  // the count the look was tuned at
     var COUNT = isMobile ? 36000 : (smallScreen ? 60000 : 90000);                                       // twice as dense on phones, half again on desktop: finer grain, same light
     if (canvas.dataset.count) COUNT = Math.max(2000, parseInt(canvas.dataset.count, 10) || COUNT);
     var DENS_K = Math.min(1, Math.pow(BASE_COUNT / COUNT, 0.8));                // each grain a little dimmer when there are more of them   // a page that needs the frames back can ask for fewer                                       // phones draw the disc twice (second image): keep it light
     var RADIUS = 4.6, BRANCHES = 3, SPIN = 1.15, RANDOM = 0.32, RPOW = 2.6;
-    var RS = 0.5, LENS_K = 1.0, SHADOW = 1.3, DISC_IN = 1.33, PLUNGE = 1.15;                    // the disc hugs the shadow; the last stretch plunges in                    // Schwarzschild radius, shadow (= far-disc Einstein radius), inner disc edge, plunge floor
+    var RS = 0.5, LENS_K = 2.4, SHADOW = 1.3, DISC_IN = 1.44, PLUNGE = 1.2;                    // the disc hugs the shadow; the last stretch plunges in                    // Schwarzschild radius, shadow (= far-disc Einstein radius), inner disc edge, plunge floor
     // The disc is a steady flow. A cycle variable c runs from 1 (born at the rim) down to 0 (the inner edge),
     // then through the plunge to -DISC_CP. Radius r = (al + be c)^(1 / (1 - DISC_S)), so particles spread evenly in c
     // pile up toward the inner edge (density ~ r^-DISC_S). Every particle starts somewhere on its cycle, so the
@@ -172,12 +172,12 @@
                 uInside: { value: new THREE.Color('#FFE3C2') }, uOutside: { value: new THREE.Color('#4F78A8') },
                 uExplode: { value: 0 },
                 uBH: { value: new THREE.Vector3(0, 0, -8) }, uRs: { value: BH ? RS * LENS_K : 0 }, uShadow: { value: SHADOW },
-                uSecondary: { value: secondary ? 1 : 0 }, uFlow: { value: BH ? DISC_FLOW : 0 }, uDoppler: { value: BH ? 0.4 : 0 }, uPlunge: { value: PLUNGE }, uUp: { value: new THREE.Vector3(0, 1, 0) }
+                uSecondary: { value: secondary ? 1 : 0 }, uFlow: { value: BH ? DISC_FLOW : 0 }, uDoppler: { value: BH ? 0.4 : 0 }, uPlunge: { value: PLUNGE }
             },
             vertexShader: [
                 'uniform float uTime; uniform float uSize; uniform float uPixelRatio; uniform float uRadius; uniform float uInner; uniform float uSpin; uniform float uSpinPow; uniform float uDens;',
                 'uniform vec3 uInside; uniform vec3 uOutside; uniform float uExplode;',
-                'uniform vec3 uBH; uniform float uRs; uniform float uShadow; uniform float uSecondary; uniform float uFlow; uniform float uDoppler; uniform float uPlunge; uniform vec3 uUp;',
+                'uniform vec3 uBH; uniform float uRs; uniform float uShadow; uniform float uSecondary; uniform float uFlow; uniform float uDoppler; uniform float uPlunge;',
                 'attribute vec3 aRandom; attribute float aScale; attribute float aKind;',
                 'varying vec3 vColor; varying float vAlpha;',
                 // The disc flow (see DISC_S above). Angles come from integrating the spin along the way in, never
@@ -211,7 +211,7 @@
                 '    vec3 thick = (vec3(0.02, 0.012, 0.02) + vec3(0.08, 0.09, 0.08) * tcol) / (vec3(0.02, 0.012, 0.02) + vec3(0.08, 0.09, 0.08) * t0);',   // thin inside, thicker out, wherever it was born
                 '    q = vec3(sin(ang) * r, 0.0, cos(ang) * r) + aRandom * thick * vec3(1.0, 0.3, 1.0) * (1.0 - plunge * 0.7);',   // a thin, flat disc
                 '    tdir = vec3(cos(ang), 0.0, -sin(ang));',
-                '    fade *= (1.0 - plunge * 0.3) * (1.0 - 0.8 * smoothstep(0.55, 1.0, tcol)); plungeK = plunge;',   // the outer rim thins out instead of ending in a hard edge
+                '    fade *= 1.0 - plunge * 0.55; plungeK = plunge;',
                 '  } else if (aKind < 0.5) {',                                                    // the galaxy: plain rotation
                 '    ang += uTime * uSpin / pow(max(r0, 0.6), uSpinPow);',
                 '    q = vec3(sin(ang) * r0, 0.0, cos(ang) * r0) + aRandom;',
@@ -261,59 +261,65 @@
                 '  float theta = uSecondary > 0.5 ? 0.5 * (beta - root) : 0.5 * (beta + root);',
                 '  vec3 perp = dir - axis * cb; float pl = length(perp);',
                 '  vec3 pn = pl > 1e-4 ? perp / pl : normalize(cross(axis, vec3(0.0, 1.0, 0.0)));',
+                // matter almost straight behind the hole would swing its image round the ring as it passes (dots racing
+                // round the edge). Lean those images toward straight up or down instead, so the far side of the thin disc
+                // stacks into a calm arc over the shadow and its second image into one under it.
+                '  vec3 upv = normalize(vec3(0.0, 1.0, 0.0) - axis * axis.y);',
+                '  vec3 rgv = normalize(cross(upv, axis));',
+                '  float pu = dot(perp, rgv), pw = dot(perp, upv), sa0 = atan(uShadow, Dl);',
+                '  float wS = pw + 0.5 * sa0 * pw / sqrt(pw * pw + 0.0025 * sa0 * sa0);',   // pushed up (or down) by a smooth sign: no flip, no race
+                '  float behind0 = smoothstep(-0.3, 2.4, Ds - Dl * cb);',
+                '  float liftK = behind0 * (1.0 - smoothstep(0.0, 1.9 * sa0, abs(pu)));',   // only matter close to straight behind the hole leans up or down; matter off to the sides keeps its place, so the band runs into the ring with no step
+                '  pn = normalize(mix(pn, normalize(rgv * pu + upv * wS), liftK));',   // matter in front is left exactly where it is
                 '  float shadowAng = atan(uShadow, Dl);',
-                // ONE rule for every grain: the lens equation above (theta), nothing stitched on. The far side of the
-                // disc arches over and under the shadow by itself, and the front of the disc joins it continuously at
-                // every angle, because the same smooth map moves every grain. Images that land inside the shadow are
-                // simply hidden by it (it writes depth and they sit behind it).
-                '  float behind = smoothstep(-0.1, 1.0, Ds - Dl * cb);',
-                '  float visible = 1.0;',
-                // One lens rule for every grain. Matter behind the hole is seen at
-                //   theta = sqrt(beta^2 + thetaE(g)^2),  g = Dls / Ds,
-                // and its second image on the far side at thetaE^2 / theta. thetaE grows from zero at the hole's plane
-                // (nothing in front is bent, and matter just behind starts out hidden by the shadow) to the shadow's
-                // own edge, then a little past it for the far reaches of the disc. So the far side rises out from
-                // behind the shadow as a thin arc hugging its edge, the second image makes a thinner arc under it,
-                // and because the map is smooth and one-to-one there is nothing to stitch: the arc and the front of
-                // the disc flow into each other from any angle. Images that fall inside the shadow are hidden by it.
-                '  float g = DlsS / Ds;',
-                '  float thR = shadowAng;',
-                '  float tEg = thR * smoothstep(0.0, 0.16, g) * (1.0 + 2.1 * max(g - 0.16, 0.0));',
-                '  float b2 = beta * beta, t2 = tEg * tEg; float thP = sqrt(sqrt(b2 * b2 + t2 * t2));',   // a smooth max of beta and thetaE: grains already outside the ring barely move, so nothing tears open beside the shadow
-                '  float lensOn = smoothstep(0.0, 0.16, g);',
-                '  if (uSecondary > 0.5) {',
-                '    theta = -(tEg * tEg) / max(thP, 1e-6);',
-                '    float r4 = tEg / max(thP, 1e-6); r4 *= r4; r4 *= r4;',          // the second image is squeezed: dimmer per grain
-                '    visible = tEg > 1e-6 ? 1.0 : 0.0; fade *= r4 * lensOn;',
-                '  } else {',
-                '    theta = thP;',
-                '    fade *= 1.0 + 0.6 * lensOn;',   // the bent far side is the top of the disc seen face-on: lift it to match the edge-on band
-                '  }',
-                // almost exactly behind the hole an image swings round the ring as fast as speed / offset: those few
-                // grains fade a little, smoothly; none is ever moved
-                '  fade *= mix(1.0, smoothstep(0.08, 0.45, beta / thR), lensOn);',   // the disc's surface carries the arc there, so these grains can step aside
-                '  fade *= mix(1.0, smoothstep(thR * 0.93, thR * 1.01, abs(theta)), behind);',   // behind the hole and inside its shadow: hidden, with a soft edge that matches the front of the disc
-                // matter in front of the hole: keep the void dark, but ramp the dimming in from the rim so the band
-                // crossing the shadow has no step where it enters
+                // how far behind the hole's plane this matter is, as a smooth 0..1 instead of a hard flag: matter
+                // that spirals through the plane (the jets, the plunge) used to jump between the ring and the
+                // shadow's face as it crossed
+                '  float behind = smoothstep(-0.3, 2.4, Ds - Dl * cb);',
                 '  float inShadow = abs(theta) < shadowAng ? 1.0 : 0.0;',
+                // light from behind that would land inside the shadow piles up at its edge instead (the photon
+                // ring), fading the deeper it came from; light from in front simply crosses the disc
+                '  float visible = 1.0;',
+                '  if (behind > 0.0) {',
+                '    float ath = abs(theta); float sgn = (theta < 0.0 || uSecondary > 0.5) ? -1.0 : 1.0;',   // the second image is always on the far side
+                // continuous at the rim: just outside it the image is held at the ring, so nothing jumps as it crosses
+                // a smooth maximum of the two rules (pushed out to the ring from inside, held at the ring just
+                // outside it), so paths bend round the rim instead of kinking where one rule hands over to the other
+                '    float xa = ath / shadowAng - 1.02; float xb = 0.3 * (1.0 - ath / shadowAng);',
+                '    float thB = shadowAng * (1.02 + 0.5 * (xa + xb + sqrt((xa - xb) * (xa - xb) + 0.0025)));',
+                '    float fB = inShadow > 0.5 ? smoothstep(0.3, 1.0, ath / shadowAng) : 1.0;   // light from deep inside the shadow fades instead of piling into a bar at the rim',
+                // matter almost straight behind the hole: its image would race around the ring (its angle swings
+                // as fast as speed / offset), which reads as dots zipping round the edge. Let it fade out there.
+                '    float fastK = (aKind < 0.5) ? 1.0 - smoothstep(0.12, 0.45, tcol) : 1.0;',   // the fast inner disc (and the corona, the tail) would race round the ring: they fade out there
+                '    fB *= mix(smoothstep(0.0, 0.08, beta / shadowAng), smoothstep(0.3, 0.7, beta / shadowAng), fastK);',
+                '    if (aKind > 2.5) fB *= smoothstep(1.0, 2.2, beta / shadowAng);',   // the corona's steep orbits swing fastest: keep it off the ring
+                '    theta = sgn * mix(ath, thB, uSecondary > 0.5 ? 1.0 : behind);',              // the second image always sits at the ring
+                '    if (uSecondary < 0.5) { float a2 = abs(theta); float a3 = shadowAng * 1.02 + max(a2 - shadowAng * 1.02, 0.0) * 0.38; vec3 dnV = normalize((modelViewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz); float eK = smoothstep(0.5, 0.2, abs(dot(dnV, axis))); float cK = mix(1.0, max(smoothstep(2.6 * sa0, 1.2 * sa0, abs(pu)), smoothstep(0.35, 0.8, abs(dot(pn, upv)))), eK); theta = sign(theta) * mix(a2, min(a2, a3), behind * cK); }',   // seen near edge-on, only the arcs over and under the shadow are drawn in tight, so the band at the sides runs into the ring with no bump; seen from above, the whole far side still arches over   // the far side hugs the shadow in a tight arc
+                '    float behindF = max(smoothstep(-0.1, 1.0, Ds - Dl * cb), smoothstep(0.0, 0.25, liftK));',   // the fades start as soon as matter starts to bend, so nothing races round the rim while the bend eases in
+                '    fade *= mix(1.0, fB, behindF) * (1.0 + 0.3 * behind);',
+                '  }',
+                // matter in front of the hole: keep the void dark, but ramp the dimming in from the rim so the band
+                // crossing the shadow has no step where it enters (in front of the shadow, nothing really dims)
                 '  if (inShadow > 0.5 && behind < 1.0) {',
                 '    float deep = smoothstep(shadowAng, shadowAng * 0.55, abs(theta));',
                 '    float fF = 1.0;',
                 '    if (aKind > 1.5 && aKind < 2.5) fF = mix(1.0, 0.02, deep);',
-                '    if (aKind < 0.5) fF = mix(1.0, 1.0 - plungeK * 0.6, deep);',   // the front of the disc stays as bright over the shadow as beside it: no bite where it crosses
+                '    if (aKind < 0.5) fF = mix(1.0, (1.0 - plungeK) * 0.55, deep);',
                 '    fade *= mix(fF, 1.0, behind);',
                 '  }',
-                '  if (uSecondary > 0.5) fade *= smoothstep(0.15, 0.6, behind) * smoothstep(0.0, 0.25, Dls);',   // the second image only exists for matter behind the hole: it fades in as matter crosses
-                '  if (aKind > 2.5) fade *= mix(1.0, smoothstep(0.5, 1.5, beta / thR), lensOn);',   // the corona's steep orbits swing fastest near the ring: keep it off
-                '  float edgeK = 0.0;',
+                '  if (uSecondary > 0.5 && tE2 <= 0.0) visible = 0.0;',
+                '  if (uSecondary > 0.5) fade *= smoothstep(0.15, 0.6, behind) * smoothstep(0.0, 0.25, Dls);',                                 // the second image only exists for matter behind the hole: it fades in as matter crosses, never pops
+                // the photon ring is a glow, not a wire: near the shadow edge, jitter the angle a little and use
+                // bigger, dimmer points
+                '  float edgeK = 1.0 - smoothstep(0.0, 0.42 * shadowAng, abs(abs(theta) - shadowAng * 1.08));',
+                '  theta += (fract(aScale * 13.7 + aRandom.y * 31.0) - 0.5) * 0.16 * shadowAng * edgeK;',
+                '  fade *= 1.0 - 0.45 * edgeK;',
                 '  vec3 nd = axis * cos(theta) + pn * sin(theta);',
                 '  pv = nd * Ds;',
                 '  gl_Position = projectionMatrix * vec4(pv, 1.0);',
-                '  float sizeK = (aKind < 0.5 ? (0.88 - 0.45 * tcol) : 1.0) * (1.0 + 0.5 * edgeK);',  // hot inside, faint far out, soft at the ring
+                '  float sizeK = (aKind < 0.5 ? (0.88 - 0.45 * tcol) : 1.0) * (1.0 + 1.3 * edgeK);',  // hot inside, faint far out, soft at the ring
                 '  float ps = 1.2 * uSize * aScale * uPixelRatio * bright * sizeK * (1.0 / max(-pv.z, 0.1));',   // a little bigger: the crisp profile carries less light at the edge
                 '  float psMin = 1.8;',                                                   // device pixels: below this a soft dot aliases and shimmers
-                '  float nearK = smoothstep(1.6, 4.0, Ds);',   // grains that sweep past the camera fade instead of blooming into orbs
-                '  ps = min(ps, 26.0 * uPixelRatio);',
                 '  gl_PointSize = max(ps, psMin);',
                 '  float areaK = ps < psMin ? (ps * ps) / (psMin * psMin) : 1.0;',
                 '  vec3 base = (aKind > 1.5 && aKind < 2.5) ? mix(uOutside, vec3(1.0), 0.55) : mix(uInside, uOutside, pow(tcol, 0.7));',
@@ -321,8 +327,8 @@
                 '  base *= 0.9 + 0.2 * fract(aScale * 7.31 + aRandom.x * 41.7);',                                             // a little variety grain to grain
                 '  vColor = mix(base, dop > 0.0 ? vec3(1.0) : uOutside, abs(dop) * 0.3);',
                 '  float depthK = clamp(1.0 + (Dl - Ds) * 0.035, 0.82, 1.12);',                                                   // nearer than the hole: brighter; behind it: dimmer
-                '  float kindK = (aKind > 1.5 && aKind < 2.5) ? 0.06 : (aKind > 2.5 ? 0.25 : (aKind > 0.5 ? 0.6 : 1.0));',   // faint jets, quiet corona: the disc carries the look
-                '  vAlpha = nearK * visible * fade * uDens * areaK * depthK * kindK * 1.25;',
+                '  float kindK = (aKind > 1.5 && aKind < 2.5) ? 0.18 : (aKind > 2.5 ? 0.25 : (aKind > 0.5 ? 0.6 : 1.0));',   // faint jets, quiet corona: the disc carries the look
+                '  vAlpha = visible * fade * (uSecondary > 0.5 ? 0.6 : 1.0) * uDens * areaK * depthK * kindK * 1.25;',
                 '}'
             ].join('\n'),
             fragmentShader: [
@@ -346,7 +352,7 @@
 
     /* ── Secondary image (black hole only). The shadow is not an object: it is the
        light that never arrives, handled by the capture rule in every shader. ── */
-    var galaxy2 = null, shadowDisc = null, ringGlow = null, arcBand = null, surfMats = [];
+    var galaxy2 = null, shadowDisc = null, ringGlow = null, arcBand = null;
     if (BH) {
         galaxy2 = new THREE.Points(gGeo, gMat2);
         galaxy2.renderOrder = 1;
@@ -354,7 +360,7 @@
         // The shadow itself: a flat black disc that always faces the camera. No shading, no rim, no volume,
         // only a perfect circle of absence; it writes depth so anything behind it is gone and the near
         // side of the disc still crosses in front of it.
-        shadowDisc = new THREE.Mesh(new THREE.CircleGeometry(SHADOW, 96), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 1, depthWrite: false }));   // the grains hide themselves behind it, softly (see the vertex shader)
+        shadowDisc = new THREE.Mesh(new THREE.CircleGeometry(SHADOW, 96), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 1 }));
         shadowDisc.renderOrder = -1;
         scene.add(shadowDisc);
         // A soft glow hugging the shadow's edge: light scattered off the hot inner disc. It faces the camera
@@ -369,11 +375,8 @@
                 'void main() {',
                 '  float r = length(vUv - 0.5) * 2.0 * uR;',
                 '  float e = max(r - uShadow * 1.02, 0.0);',
-                '  float line = 4.5 * exp(-(e * e) / 0.0006);',   // the photon ring: thin and bright
-                '  float halo = 0.22 * exp(-e / 0.18) + 0.12 * exp(-e / 0.75);',   // a faint warm halo: no grey band where the grains thin out
-                '  float m = smoothstep(uShadow * 1.0, uShadow * 1.025, r) * (1.0 - smoothstep(uR * 0.8, uR, r));',   // starts at the shadow's edge, never inside it
-                '  vec3 col = (uColor * halo + mix(uColor, vec3(1.0, 0.97, 0.92), 0.7) * line) / max(halo + line, 1e-4);',
-                '  gl_FragColor = vec4(col, (line + halo) * m * uOpacity);',
+                '  float g = (1.4 * exp(-(e * e) / 0.0009) + 0.45 * exp(-e / 0.18) + 0.18 * exp(-e / 0.75)) * smoothstep(uShadow * 0.99, uShadow * 1.04, r) * (1.0 - smoothstep(uR * 0.8, uR, r));',
+                '  gl_FragColor = vec4(uColor, g * uOpacity);',
                 '}'
             ].join('\n')
         }));
@@ -401,10 +404,8 @@
                 '  float top = smoothstep(uHalf, uHalf - 0.9, up) * smoothstep(1.015, 1.045, r) * exp(-max(r - 1.06, 0.0) / 0.26) * (0.5 + 0.5 * cos(phi * 0.9));',
                 '  float bot = smoothstep(uHalf * 0.85, uHalf * 0.85 - 0.8, dn) * smoothstep(1.015, 1.04, r) * exp(-max(r - 1.04, 0.0) / 0.06) * 0.6;',
                 // streaks run along the arc and drift with the disc's turn, slowly enough to read as one flow
-                '  float phB = phi - sign(phi) * 3.14159265;',   // the angle measured from straight down: no seam where the under-arc crosses +-pi
                 '  float s = 0.55 + 0.45 * n(vec2(phi * 9.0 - uTime * 0.05, r * 26.0)) * (0.6 + 0.4 * n(vec2(phi * 23.0 - uTime * 0.08, r * 60.0)));',
-                '  float sB = 0.55 + 0.45 * n(vec2(phB * 9.0 + uTime * 0.05 + 17.0, r * 26.0)) * (0.6 + 0.4 * n(vec2(phB * 23.0 + uTime * 0.08 + 5.0, r * 60.0)));',
-                '  float g = top * s + bot * sB;',
+                '  float g = (top + bot) * s;',
                 '  vec3 col = mix(vec3(1.0, 0.97, 0.92), uColor, smoothstep(1.03, 1.25, r));',  // white-hot at the rim, warm further out
                 '  gl_FragColor = vec4(col, g * uOpacity);',
                 '}'
@@ -412,70 +413,6 @@
         }));
         arcBand.renderOrder = -0.4;
         scene.add(arcBand);
-        // The disc's own glowing surface, under the grains: one ring of triangles in the disc plane, bent by exactly
-        // the same lens rule as every grain. Seen edge-on it is a thin line inside the band; bent up over the shadow
-        // it becomes the bright, smooth arc (the far side of the disc seen face-on). Because it is the same disc moved
-        // by the same rule, it lines up with the grains from every angle: there is no separate arc to stitch on.
-        function makeSurface(secondary) {
-            var geo = new THREE.RingGeometry(DISC_IN, RADIUS, 360, 40);
-            geo.rotateX(-Math.PI / 2);                                         // into the disc plane (xz)
-            var m = new THREE.ShaderMaterial({
-                transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
-                uniforms: { uBH: { value: new THREE.Vector3(0, 0, -8) }, uShadow: { value: SHADOW }, uSecondary: { value: secondary ? 1 : 0 },
-                            uTime: { value: 0 }, uOpacity: { value: 0 }, uInside: { value: new THREE.Color('#FFD09A') }, uOutside: { value: new THREE.Color('#A86E4E') },
-                            uInner: { value: DISC_IN }, uRadius: { value: RADIUS }, uHole: { value: new THREE.Vector2() }, uRingPx: { value: 1 } },
-                vertexShader: [
-                    'uniform vec3 uBH; uniform float uShadow; uniform float uSecondary; uniform float uInner; uniform float uRadius;',
-                    'varying float vT; varying float vAng; varying float vBehind; varying float vFade; varying float vDop;',
-                    'void main() {',
-                    '  vec3 q = position; float r = length(q.xz);',
-                    '  vT = clamp((r - uInner) / (uRadius - uInner), 0.0, 1.0); vAng = atan(q.x, q.z);',
-                    '  vec3 pv = (modelViewMatrix * vec4(q, 1.0)).xyz;',
-                    '  vec3 tv = normalize((modelViewMatrix * vec4(cos(vAng), 0.0, -sin(vAng), 0.0)).xyz);',
-                    '  float Ds = length(pv); float Dl = length(uBH);',
-                    '  vDop = dot(tv, -pv / Ds) * 0.4;',
-                    '  vec3 axis = uBH / Dl; vec3 dir = pv / Ds;',
-                    '  float cb = clamp(dot(dir, axis), -1.0, 1.0); float beta = acos(cb);',
-                    '  float Dls = Ds - Dl; float DlsS = Dls * smoothstep(0.0, 0.6, Dls);',
-                    '  float g = DlsS / Ds; float thR = atan(uShadow, Dl);',
-                    '  float tEg = thR * smoothstep(0.0, 0.16, g) * (1.0 + 2.1 * max(g - 0.16, 0.0));',   // the same rule as the grains
-                    '  float b2 = beta * beta, t2 = tEg * tEg; float thP = sqrt(sqrt(b2 * b2 + t2 * t2)); float lensOn = smoothstep(0.0, 0.16, g);',
-                    '  vec3 perp = dir - axis * cb; float pl = length(perp);',
-                    '  vec3 pn = pl > 1e-5 ? perp / pl : normalize(cross(axis, vec3(0.0, 1.0, 0.0)));',
-                    '  float theta; vFade = 1.0;',
-                    '  if (uSecondary > 0.5) { theta = -(tEg * tEg) / max(thP, 1e-6); float r4 = tEg / max(thP, 1e-6); r4 *= r4; vFade = r4 * r4 * lensOn; }',
-                    '  else { theta = thP; vFade = 1.0 + 0.6 * lensOn; }',
-                    '  vBehind = smoothstep(-0.1, 1.0, Ds - Dl * cb);',
-                    '  vFade *= mix(1.0, smoothstep(thR * 0.93, thR * 1.01, abs(theta)), vBehind);',
-                    '  pv = (axis * cos(theta) + pn * sin(theta)) * Ds;',
-                    '  gl_Position = projectionMatrix * vec4(pv, 1.0);',
-                    '}'
-                ].join('\n'),
-                fragmentShader: [
-                    'uniform float uTime; uniform float uOpacity; uniform vec3 uInside; uniform vec3 uOutside; uniform vec2 uHole; uniform float uRingPx;',
-                    'varying float vT; varying float vAng; varying float vBehind; varying float vFade; varying float vDop;',
-                    'float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }',
-                    'float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);',
-                    '  return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }',
-                    'void main() {',
-                    // behind the hole, nothing shows inside the shadow, however a triangle near the axis got stretched
-                    '  if (vBehind > 0.5 && distance(gl_FragCoord.xy, uHole) < uRingPx) discard;',
-                    '  float r = mix(1.0, 3.2, vT);',
-                    '  float spun = vAng + uTime * 0.3 / pow(r, 1.5);',                                  // inner orbits turn faster
-                    '  float st = 0.45 + 0.55 * n(vec2(spun * 7.0, vT * 22.0)) * (0.55 + 0.45 * n(vec2(spun * 19.0, vT * 61.0)));',
-                    '  vec3 col = mix(uInside, uOutside, pow(vT, 0.7));',
-                    '  col = mix(mix(uInside, vec3(1.0, 0.97, 0.93), 0.4), col, smoothstep(0.0, 0.16, vT));',
-                    '  col = mix(col, vDop > 0.0 ? vec3(1.0) : uOutside, abs(vDop) * 0.3);',
-                    '  float a = smoothstep(0.0, 0.04, vT) * (1.0 - smoothstep(0.45, 1.0, vT)) * (1.0 + 0.4 * vDop);',
-                    '  gl_FragColor = vec4(col, a * st * vFade * uOpacity);',
-                    '}'
-                ].join('\n')
-            });
-            var mesh = new THREE.Mesh(geo, m); mesh.frustumCulled = false; mesh.renderOrder = -0.3;
-            gGroup.add(mesh); surfMats.push(m); return mesh;
-        }
-        var surf1 = makeSurface(false), surf2 = makeSurface(true);
-
         var glowEl = document.querySelector('.space-glow');
         if (glowEl) glowEl.style.display = 'none';                          // nothing may glow inside the shadow
     }
@@ -596,7 +533,7 @@
         return l ? (c ? 'lightClaude' : 'light') : (c ? 'darkClaude' : 'dark');
     }
     function mk() { return { inside: new THREE.Color(), outside: new THREE.Color(), star: new THREE.Color(), dust: new THREE.Color(), gOp: 1, sOp: 0.85, dOp: 0.5 }; }
-    var cur = mk(), tgt = mk(), glowTheme = 1, glowTgt = 1, GLOW_K = 0.26, ARC_K = 1.1, SURF_K = 0.22, arcN = new THREE.Vector3(), arcQ = new THREE.Quaternion();
+    var cur = mk(), tgt = mk(), glowTheme = 1, glowTgt = 1, GLOW_K = 0.26, ARC_K = 1.1, arcN = new THREE.Vector3(), arcQ = new THREE.Quaternion();
     function setTarget() {
         var t = THEMES[themeKey()];
         tgt.inside.set(t.inside); tgt.outside.set(t.outside); tgt.star.set(t.star); tgt.dust.set(t.dust);
@@ -633,7 +570,7 @@
 
     /* ── Scroll, pointer, drag ──────────────────────────────────────── */
     var scrollP = 0, dirty = true;
-    var drag = { on: false, x: 0, y: 0, vx: 0, vy: 0, rx: FORM === 'blackhole' ? -0.08 : 0, ry: FORM === 'blackhole' ? 2.8 : 0 };   // opening pose: a little above the disc, turned so the infall stream's far end drifts past the lens
+    var drag = { on: false, x: 0, y: 0, vx: 0, vy: 0, rx: FORM === 'blackhole' ? -0.22 : 0, ry: FORM === 'blackhole' ? 2.8 : 0 };   // opening pose: a little above the disc, turned so the infall stream's far end drifts past the lens
     var mx = 0, my = 0, tiltX = 0, tiltY = 0;                   // cursor-driven tilt of the whole galaxy
     var SCROLL = BH ? { yaw: -1.1, tilt: 0.0 } : { yaw: 1.1, tilt: 0.0 };  // from the opening pose, this turn keeps the disc open from above and sweeps the stream across
     var CAM_K = BH ? 0.88 : 1, CAM_SET = null;                         // opening camera distance: close enough that the outer disc sweeps past the lens   // how the view moves as the hero scrolls away
@@ -669,9 +606,7 @@
             if (!drag.on) return;
             var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
             drag.x = e.clientX; drag.y = e.clientY;
-            // on a touch screen a vertical swipe is a scroll: it must never tilt the disc (it used to, and the
-            // tilt stayed, so the page showed the disc from above as a dome); only sideways drags turn it
-            var touch = e.pointerType === 'touch' || e.pointerType === 'pen';
+            var touch = e.pointerType === 'touch' || e.pointerType === 'pen';   // a vertical swipe on a touch screen is a scroll: it never tilts the disc
             drag.vy = dx * 0.006; drag.vx = touch ? 0 : dy * 0.0035;
             drag.ry += drag.vy; drag.rx = clamp(drag.rx + drag.vx, -0.75, 0.75);
         });
@@ -680,30 +615,20 @@
         pin.addEventListener('pointercancel', endDrag);
     }
 
-    var bhView = new THREE.Vector3(), upView = new THREE.Vector3(), holeV = new THREE.Vector3(), dbs = new THREE.Vector2(1, 1);
+    var bhView = new THREE.Vector3();
     function syncMats() {
         camera.updateMatrixWorld();
         camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
         bhView.set(0, 0, 0).applyMatrix4(camera.matrixWorldInverse);
-        upView.set(0, 1, 0).applyQuaternion(gGroup.quaternion).transformDirection(camera.matrixWorldInverse);   // the disc's axis in view space
         sMat.uniforms.uBH.value.copy(bhView);
         sMat.uniforms.uRs.value = RS * (1 - explode);                 // the hole's pull dies with the explosion
         for (var i = 0; i < gMats.length; i++) {
             var u = gMats[i].uniforms;
-            u.uBH.value.copy(bhView); u.uUp.value.copy(upView);
-
+            u.uBH.value.copy(bhView);
             u.uRs.value = RS * LENS_K * (1 - explode);   // the disc is bent harder than the stars: the far side arches well over and under the shadow
             u.uTime.value = gMat.uniforms.uTime.value;
             u.uOpacity.value = gMat.uniforms.uOpacity.value;
             u.uExplode.value = gMat.uniforms.uExplode.value;
-        }
-        for (var si = 0; si < surfMats.length; si++) {             // the disc surface gets the same lens, and the hole's place on screen
-            var su = surfMats[si].uniforms; su.uBH.value.copy(bhView);
-            holeV.copy(bhView).applyMatrix4(camera.projectionMatrix);
-            if (renderer.getDrawingBufferSize) renderer.getDrawingBufferSize(dbs); else dbs.set(window.innerWidth * DPR, window.innerHeight * DPR);
-            su.uHole.value.set((holeV.x * 0.5 + 0.5) * dbs.x, (holeV.y * 0.5 + 0.5) * dbs.y);
-            su.uRingPx.value = SHADOW / bhView.length() * camera.projectionMatrix.elements[5] * 0.5 * dbs.y * 0.995;
-            su.uShadow.value = SHADOW * (1 - explode) + 0.001;
         }
     }
 
@@ -736,14 +661,13 @@
         if (BH) { galaxy2.visible = galaxy.visible; shadowDisc.visible = galaxy.visible && explode < 0.999; shadowDisc.material.opacity = fade * (1 - explode); shadowDisc.scale.setScalar(Math.max(0.001, 1 - explode)); shadowDisc.lookAt(camera.position);
             ringGlow.visible = shadowDisc.visible; ringGlow.scale.setScalar(Math.max(0.001, 1 - explode)); ringGlow.lookAt(camera.position);
             ringGlow.material.uniforms.uOpacity.value = GLOW_K * fade * (1 - explode) * glowTheme; ringGlow.material.uniforms.uColor.value.copy(cur.inside);
-            for (var sj = 0; sj < surfMats.length; sj++) { var sv = surfMats[sj].uniforms; sv.uOpacity.value = SURF_K * fade * (1 - explode) * glowTheme; sv.uTime.value = gMat.uniforms.uTime.value; sv.uInside.value.copy(cur.inside); sv.uOutside.value.copy(cur.outside); }
-            arcBand.visible = false;   // the arc comes from the grains themselves now: no separate layer to join arcBand.scale.setScalar(Math.max(0.001, 1 - explode)); arcBand.lookAt(camera.position);
+            arcBand.visible = ringGlow.visible; arcBand.scale.setScalar(Math.max(0.001, 1 - explode)); arcBand.lookAt(camera.position);
             arcN.set(0, 1, 0).applyQuaternion(gGroup.quaternion);                 // the disc's axis, as this band sees it
             arcQ.copy(arcBand.quaternion).invert(); arcN.applyQuaternion(arcQ);
             arcBand.rotateZ(Math.atan2(-arcN.x, arcN.y));
             var edgeOn = 1 - Math.min(1, Math.abs(arcN.z) / Math.max(1e-3, Math.hypot(arcN.x, arcN.y, arcN.z)));
             var au = arcBand.material.uniforms;
-            au.uOpacity.value = ARC_K * fade * (1 - explode) * glowTheme * clamp((edgeOn - 0.55) / 0.3, 0, 1);
+            au.uOpacity.value = ARC_K * fade * (1 - explode) * glowTheme * clamp((edgeOn - 0.15) / 0.6, 0, 1);
             au.uHalf.value = 1.35 + 1.2 * (1 - edgeOn);
             au.uTime.value = gMat.uniforms.uTime.value; au.uColor.value.copy(cur.inside); }
         gMat.uniforms.uExplode.value = explode;
