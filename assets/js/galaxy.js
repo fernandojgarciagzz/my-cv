@@ -1,603 +1,533 @@
-/* Space layer — a black hole (or a spiral galaxy: see FORM), a star field and a
- * near-field dust layer on a fixed canvas behind the whole page. Three.js r128
- * is loaded in <head>.
+/* Space layer — a black hole drawn from the real paths of light, at the screen's
+ * own pixels, on a fixed canvas behind the whole page. Plain WebGL2, no library.
  *
- * FORM = 'blackhole': real gravitational lensing in the vertex shader. Every
- * particle is re-projected with the point-mass lens equation
- *   theta = (beta + sqrt(beta^2 + 4 thetaE^2)) / 2,  thetaE^2 = 2 Rs Dls / (Dl Ds)
- * so the far side of the accretion disc bends over and under the shadow by
- * itself, light captured inside the shadow disappears, and a second pass draws
- * the secondary image (the arc under the hole). Doppler beaming brightens the
- * side of the disc coming toward you. The flow is 3D: matter spirals inward
- * through the disc (xz), a tail is flung out along one side, and two polar jets
- * stream out along the axis (xy). The disc and the tail are steady flows: their
- * shapes hold while the matter moves through them, so the view looks the same
- * a second or an hour after the page opens. Same particles, shader family and theme as
- * the galaxy; the galaxy generator is still here behind FORM.
+ * One flat, thin disc of hot gas circles the hole. Nothing else is modelled: the
+ * arc over the shadow, the thinner one under it and the bright line round the
+ * shadow are all that same disc, seen along light that the hole has bent. There
+ * is no separate arc to line up, so there is no seam, at any angle.
  *
- * Scroll drives the camera: the galaxy opens the page, pulls back through the
- * hero, settles small above the intro and then drifts up and out. The star
- * field and the dust layer stay for the whole page (the dust rides with the
- * camera and streams past as you scroll), so you are always still in space.
+ * How it stays sharp and cheap. Around a hole that doesn't spin, a light path
+ * lies in a plane and depends on one number, its impact parameter b. So the paths
+ * are worked out once, when the page opens, into a small table: how far out the
+ * light is (as u = 1/r) after it has swept an angle psi. Each pixel then looks up
+ * where its ray meets the disc instead of stepping along the ray, and the cost no
+ * longer depends on the bending. Units: the hole's Schwarzschild radius is 1.
  *
- * Interaction: the whole galaxy tilts and turns toward the cursor (a 3D
- * hover, no particle effects), and you can drag anywhere in the hero to spin
- * and tilt it with inertia. Touch devices scroll normally; horizontal drags
- * rotate.
+ * Sharpness. The still picture is always traced at the screen's real pixels, up
+ * to 3840 x 2160. Only while it is being turned or scrolled, and only on a device
+ * that can't keep up, is it traced a little softer; it sharpens when it rests.
  *
- * Theme classes on <html> retint everything and blend smoothly:
- *   (default)     dark space, additive warm-core / slate-arm galaxy
- *   .light        slate ink on paper, normal blending
- *   .claude-mode  amber galaxy, warm stars and dust (the vinyl easter egg)
- *
- * prefers-reduced-motion: no rotation, twinkle, drag or cursor response; a
- * static frame in two states (hero / settled). No WebGL → html.no-webgl and
- * the CSS/SVG fallback shows instead. */
+ * Contract with the page (index.html, music.html, playground.html, extras.js):
+ * canvas#space; html.space-live / html.no-webgl; .light / .claude-mode retint it;
+ * events space:explode -> space:exploded and space:implode; data-ambient,
+ * data-count and data-dpr on the canvas; dragging in .hero-pin turns the view with
+ * inertia and the cursor leans it; scroll pulls the camera back and the hole drifts
+ * up and fades while stars and dust stay; prefers-reduced-motion draws still
+ * frames. Without WebGL2 the particle version (data-legacy-src) takes over.
+ * hole-controls.js adds the panel that plays with it, through window.__space. */
 (function () {
     'use strict';
 
     var root = document.documentElement;
     var canvas = document.getElementById('space');
     if (!canvas) return;
-    var ambient = canvas.hasAttribute('data-ambient');           // a background for another page: pulled back, stays, drifts a little with scroll
-    if (!window.THREE) { root.classList.add('no-webgl'); return; }
-    var THREE = window.THREE;
-
-    var renderer;
-    try {
-        renderer = new THREE.WebGLRenderer({ canvas: canvas, alpha: true, antialias: false, powerPreference: 'high-performance' });
-    } catch (e) {
-        root.classList.add('no-webgl');
-        return;
+    var ambient = canvas.hasAttribute('data-ambient');           // a background for another page
+    var LEGACY = canvas.getAttribute('data-legacy-src') || 'assets/js/galaxy-particles.js?v=3';
+    var dead = false;
+    function fallBack(why) {                                     // hand over to the particle version, on a fresh canvas
+        if (dead) return;
+        dead = true;
+        if (window.console) console.info('[space] particle version: ' + why);
+        var fresh = canvas.cloneNode(false);
+        if (canvas.parentNode) canvas.parentNode.replaceChild(fresh, canvas);
+        var s = document.createElement('script'); s.src = LEGACY;
+        document.head.appendChild(s);
     }
 
-    var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    var isMobile = window.matchMedia('(max-width: 768px)').matches;
-    var DPR = Math.min(window.devicePixelRatio || 1, parseFloat(canvas.dataset.dpr) || 3);   // full screen sharpness (3x phones too); a page sharing the GPU can ask for less
-    renderer.setPixelRatio(DPR);
-    renderer.setClearColor(0x000000, 0);
+    var gl = null;
+    try { gl = canvas.getContext('webgl2', { alpha: true, antialias: false, depth: false, stencil: false, premultipliedAlpha: true, powerPreference: 'high-performance' }); } catch (e) {}
+    if (!gl) { fallBack('no WebGL2'); return; }
 
-    var scene = new THREE.Scene();
-    var FOV = 50;
-    var camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 300);
-    scene.add(camera);
-
-    function sgn() { return Math.random() < 0.5 ? -1 : 1; }
+    function mq(q) { return !!window.matchMedia && window.matchMedia(q).matches; }
     function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
-    var SOFT_DISC = 'float d = distance(gl_PointCoord, vec2(0.5)); if (d > 0.5) discard; float a = 1.0 - d * 2.0;';
+    var reduce = mq('(prefers-reduced-motion: reduce)');
+    var isMobile = mq('(max-width: 768px)') || mq('(pointer: coarse)') && Math.min(window.innerWidth, window.innerHeight) < 600;
+    var lowBudget = !!canvas.dataset.count && parseInt(canvas.dataset.count, 10) < 30000;     // a page sharing the GPU
+    var MAX_PIXELS = 3840 * 2160;
 
-    /* ── Particle positions: black hole or galaxy ─────────────────────── */
-    var FORM = 'blackhole';
-    var smallScreen = isMobile || window.innerWidth * window.innerHeight < 600000;   // a phone on its side is wider than 768px but still a small screen
-    var BASE_COUNT = isMobile ? 18000 : (smallScreen ? 40000 : 60000);                                  // the count the look was tuned at
-    var COUNT = isMobile ? 36000 : (smallScreen ? 60000 : 90000);                                       // twice as dense on phones, half again on desktop: finer grain, same light
-    if (canvas.dataset.count) COUNT = Math.max(2000, parseInt(canvas.dataset.count, 10) || COUNT);
-    var DENS_K = Math.min(1, Math.pow(BASE_COUNT / COUNT, 0.8));                // each grain a little dimmer when there are more of them   // a page that needs the frames back can ask for fewer                                       // phones draw the disc twice (second image): keep it light
-    var RADIUS = 4.6, BRANCHES = 3, SPIN = 1.15, RANDOM = 0.32, RPOW = 2.6;
-    var RS = 0.5, LENS_K = 2.4, SHADOW = 1.3, DISC_IN = 1.44, PLUNGE = 1.2;                    // the disc hugs the shadow; the last stretch plunges in                    // Schwarzschild radius, shadow (= far-disc Einstein radius), inner disc edge, plunge floor
-    // The disc is a steady flow. A cycle variable c runs from 1 (born at the rim) down to 0 (the inner edge),
-    // then through the plunge to -DISC_CP. Radius r = (al + be c)^(1 / (1 - DISC_S)), so particles spread evenly in c
-    // pile up toward the inner edge (density ~ r^-DISC_S). Every particle starts somewhere on its cycle, so the
-    // first frame already looks the way the disc looks an hour later.
-    var DISC_S = 1.5, DISC_CP = 0.075, DISC_FLOW = 0.01;                        // density slope, plunge share of a cycle, cycles per second
-    var DISC_AL = Math.pow(DISC_IN, 1 - DISC_S), DISC_BE = Math.pow(RADIUS, 1 - DISC_S) - DISC_AL;
-    function discR(c) { return c >= 0 ? Math.pow(DISC_AL + DISC_BE * c, 1 / (1 - DISC_S)) : DISC_IN + (PLUNGE - DISC_IN) * (-c / DISC_CP); }
-    // The stream: a tail of matter flung out along one side on a fixed spiral, angle = STREAM_A - STREAM_K (STREAM_OUT - r)
-    // (the shader's angle convention: x = sin(angle) r, z = cos(angle) r). Each particle drifts outward along it for
-    // one short life at the disc's own angular speed, fades, and starts again where it was born; births lean
-    // toward the disc because the inner particles travel farthest in one life.
-    var STREAM_IN = DISC_IN, STREAM_OUT = 7.6, STREAM_K = Math.PI * 2.2 / (STREAM_OUT - DISC_IN), STREAM_A = -Math.PI * 0.35, STREAM_BIRTH = 0.42;
-    var gPos = new Float32Array(COUNT * 3), gRnd = new Float32Array(COUNT * 3), gScl = new Float32Array(COUNT), gKind = new Float32Array(COUNT);
-    if (FORM === 'blackhole') {
-        var nDisc = Math.floor(COUNT * 0.72), nStream = Math.floor(COUNT * 0.07), nCorona = Math.floor(COUNT * 0.10), nJet = COUNT - nDisc - nStream - nCorona;
-        for (var i = 0; i < nDisc; i++) {                                         // kind 0: the disc
-            var i3 = i * 3;
-            var r = discR(-DISC_CP + ((i + Math.random()) / nDisc) * (1 + DISC_CP));        // one per stratum: no radial clumps
-            var a = Math.random() * Math.PI * 2;
-            gPos[i3] = Math.cos(a) * r; gPos[i3 + 1] = 0; gPos[i3 + 2] = Math.sin(a) * r;
-            var t = clamp((r - DISC_IN) / (RADIUS - DISC_IN), 0, 1);
-            gRnd[i3]     = sgn() * Math.pow(Math.random(), 2.2) * (0.02 + 0.08 * t);
-            gRnd[i3 + 1] = sgn() * Math.pow(Math.random(), 1.6) * (0.012 + 0.09 * t);
-            gRnd[i3 + 2] = sgn() * Math.pow(Math.random(), 2.2) * (0.02 + 0.08 * t);
-            gScl[i] = Math.random() < 0.012 ? 1.5 + Math.random() * 0.9 : 0.45 + Math.random() * 0.9;
-            gKind[i] = 0;
+    /* ── The table of light paths ─────────────────────────────────────── */
+    var CAM_D = 28;                                              // how far the eye is from the hole
+    var R_IN = 2.5, R_OUT = 15, U_IN = 1 / R_IN, U_OUT = 1 / R_OUT;   // the disc lies between these radii
+    var B_C = 1.5 * Math.sqrt(3);                                // light aimed closer than this falls in: the shadow's edge
+    var B_IN = R_IN / Math.sqrt(1 - U_IN);                       // light aimed here just grazes R_IN
+    var B_MAX = R_OUT / Math.sqrt(1 - U_OUT);                    // light aimed wider never meets the disc
+    var NQ = 96, NX = 512, NL = 512, L0 = Math.log(1e-6), L1 = Math.log(B_IN / B_C - 1);
+
+    // u'' = -u + 1.5 u^2 along the sweep psi, and w = du/db alongside it (w'' = -w + 3 u w)
+    function step(s, h) {
+        var u = s[0], p = s[1], w = s[2], q = s[3], hh = h / 2;
+        var a1 = -u + 1.5 * u * u, c1 = -w + 3 * u * w;
+        var u2 = u + hh * p, p2 = p + hh * a1, w2 = w + hh * q, q2 = q + hh * c1, a2 = -u2 + 1.5 * u2 * u2, c2 = -w2 + 3 * u2 * w2;
+        var u3 = u + hh * p2, p3 = p + hh * a2, w3 = w + hh * q2, q3 = q + hh * c2, a3 = -u3 + 1.5 * u3 * u3, c3 = -w3 + 3 * u3 * w3;
+        var u4 = u + h * p3, p4 = p + h * a3, w4 = w + h * q3, q4 = q + h * c3, a4 = -u4 + 1.5 * u4 * u4, c4 = -w4 + 3 * u4 * w4;
+        s[0] = u + h / 6 * (p + 2 * p2 + 2 * p3 + p4); s[1] = p + h / 6 * (a1 + 2 * a2 + 2 * a3 + a4);
+        s[2] = w + h / 6 * (q + 2 * q2 + 2 * q3 + q4); s[3] = q + h / 6 * (c1 + 2 * c2 + 2 * c3 + c4);
+    }
+    function sweep(b, uEnd) {                                    // angle to reach U_OUT, and to reach uEnd or the closest point
+        var s = [0, 1 / b, 0, -1 / (b * b)], psi = 0, out = 0, h = Math.min(0.012, 0.012 * b), i, d;
+        for (i = 0; i < 9000; i++) {
+            var pu = s[0], pp = s[1];
+            step(s, h); psi += h;
+            if (!out && s[0] >= U_OUT) out = psi - (s[0] - U_OUT) / (0.5 * (s[1] + Math.max(pp, s[1])));
+            if (s[0] >= uEnd && pu < uEnd && s[1] > 0) {         // settle on the crossing
+                for (d = 0; d < 4; d++) { var e = (uEnd - s[0]) / Math.max(s[1], 1e-7); e = clamp(e, -h, h); step(s, e); psi += e; }
+                return [psi, out];
+            }
+            if (s[1] <= 0) {                                     // settle on the closest point, where u' = 0
+                for (d = 0; d < 4; d++) { var g = -s[1] / (-s[0] + 1.5 * s[0] * s[0]); g = clamp(g, -h, h); step(s, g); psi += g; }
+                return [psi, out || psi];
+            }
         }
-        for (var k = 0; k < nStream; k++) {                                       // kind 1: a tail flung out along one side
-            var j = nDisc + k, j3 = j * 3;
-            var q = Math.pow(Math.random(), STREAM_BIRTH);                        // where on the tail this particle is born (1 = at the disc)
-            var sr = STREAM_OUT - (STREAM_OUT - STREAM_IN) * q, sa = STREAM_A - STREAM_K * (STREAM_OUT - sr), sy = 1.6 * (1 - q) * (1 - q);
-            var spread = 0.05 + 0.5 * (1 - q);
-            gPos[j3] = Math.sin(sa) * sr; gPos[j3 + 1] = sy; gPos[j3 + 2] = Math.cos(sa) * sr;
-            gRnd[j3] = sgn() * Math.pow(Math.random(), 1.5) * spread; gRnd[j3 + 1] = sgn() * Math.pow(Math.random(), 1.5) * spread * 0.6; gRnd[j3 + 2] = sgn() * Math.pow(Math.random(), 1.5) * spread;
-            gScl[j] = 0.35 + Math.random() * 0.7;
-            gKind[j] = 1;
+        return [psi, out || psi];
+    }
+    function buildTables() {
+        var U = new Float32Array(NQ * NX * 2 * 4), P = new Float32Array(NL * 3 * 4), k, i, j, b, x, r, s, n;
+        for (k = 0; k < 2; k++) {
+            for (i = 0; i < NX; i++) {
+                x = i / (NX - 1); x = 1 - (1 - x) * (1 - x);     // rows bunch up where the paths turn over quickly
+                b = k === 0 ? Math.max(0.002, B_IN * x * (1 - 1e-9)) : B_IN + (B_MAX - B_IN) * x * (1 - 1e-9) + 1e-9;
+                r = sweep(b, k === 0 ? U_IN : 9);
+                s = [0, 1 / b, 0, -1 / (b * b)]; n = r[0] / (NQ - 1);
+                for (j = 0; j < NQ; j++) {
+                    var o = ((k * NX + i) * NQ + j) * 4;
+                    U[o] = s[0]; U[o + 1] = s[1]; U[o + 2] = s[2]; U[o + 3] = s[3];
+                    step(s, n / 3); step(s, n / 3); step(s, n / 3);
+                }
+                P[(k * NL + i) * 4] = r[0]; P[(k * NL + i) * 4 + 1] = r[1];
+            }
         }
-        for (var m = 0; m < nJet; m++) {                                          // kind 2: polar jets
-            var n = nDisc + nStream + m, n3 = n * 3;
-            var h = 0.4 + Math.pow(Math.random(), 0.7) * 5.6, dirn = m % 2 === 0 ? 1 : -1, ja = Math.random() * Math.PI * 2;
-            gPos[n3] = Math.cos(ja) * 0.01; gPos[n3 + 1] = dirn * h; gPos[n3 + 2] = Math.sin(ja) * 0.01;
-            gRnd[n3] = (Math.random() - 0.5) * 0.5; gRnd[n3 + 1] = (Math.random() - 0.5) * 0.3; gRnd[n3 + 2] = (Math.random() - 0.5) * 0.5;
-            gScl[n] = 0.35 + Math.random() * 0.8;
-            gKind[n] = 2;
+        for (i = 0; i < NL; i++) { b = B_C * (1 + Math.exp(L0 + (L1 - L0) * i / (NL - 1))); P[(2 * NL + i) * 4] = sweep(b, 9)[0]; P[(2 * NL + i) * 4 + 1] = b; }
+        for (i = 0; i < NL; i++) {                               // how fast the closest point swings with b
+            var a = Math.max(0, i - 1), c = Math.min(NL - 1, i + 1), A = (2 * NL + a) * 4, C = (2 * NL + c) * 4;
+            P[(2 * NL + i) * 4 + 2] = (P[C] - P[A]) / (B_C * (Math.exp(L0 + (L1 - L0) * c / (NL - 1)) - Math.exp(L0 + (L1 - L0) * a / (NL - 1))));
         }
-        for (var c = 0; c < nCorona; c++) {                                       // kind 3: corona on inclined orbits around the hole
-            var ci = nDisc + nStream + nJet + c, c3 = ci * 3;
-            var nx = Math.random() * 2 - 1, ny = Math.random() * 2 - 1, nz = Math.random() * 2 - 1;
-            var nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1; nx /= nl; ny /= nl; nz /= nl;
-            var cr = 1.7 + Math.pow(Math.random(), 1.6) * 2.2;
-            // a random point on the circle of radius cr in the plane perpendicular to the orbit normal
-            var ax = Math.abs(nx) < 0.9 ? 1 : 0, ay = ax ? 0 : 1;
-            var ux = ay * nz - 0 * ny, uy = 0 * nx - ax * nz, uz = ax * ny - ay * nx;         // (ax,ay,0) x n
-            var ul = Math.sqrt(ux * ux + uy * uy + uz * uz) || 1; ux /= ul; uy /= ul; uz /= ul;
-            var vx = ny * uz - nz * uy, vy = nz * ux - nx * uz, vz = nx * uy - ny * ux;      // n x u
-            var ca = Math.random() * Math.PI * 2;
-            gPos[c3] = (Math.cos(ca) * ux + Math.sin(ca) * vx) * cr;
-            gPos[c3 + 1] = (Math.cos(ca) * uy + Math.sin(ca) * vy) * cr;
-            gPos[c3 + 2] = (Math.cos(ca) * uz + Math.sin(ca) * vz) * cr;
-            gRnd[c3] = nx; gRnd[c3 + 1] = ny; gRnd[c3 + 2] = nz;                            // the orbit normal rides in aRandom
-            gScl[ci] = 0.3 + Math.random() * 0.6;
-            gKind[ci] = 3;
-        }
-    } else {
-        for (var g = 0; g < COUNT; g++) {
-            var g3 = g * 3;
-            var core = g < COUNT * 0.18;
-            var gr = core ? Math.pow(Math.random(), 1.5) * 0.9 : Math.random() * RADIUS;
-            var branch = ((g % BRANCHES) / BRANCHES) * Math.PI * 2;
-            var ga = branch + gr * SPIN;
-            gPos[g3] = Math.cos(ga) * gr; gPos[g3 + 1] = 0; gPos[g3 + 2] = Math.sin(ga) * gr;
-            var rs = core ? 0.55 : RANDOM * gr + 0.05;
-            var vy = core ? 0.95 : 0.75 - 0.35 * (gr / RADIUS);
-            gRnd[g3]     = sgn() * Math.pow(Math.random(), RPOW) * rs;
-            gRnd[g3 + 1] = sgn() * Math.pow(Math.random(), RPOW) * rs * vy;
-            gRnd[g3 + 2] = sgn() * Math.pow(Math.random(), RPOW) * rs;
-            gScl[g] = Math.random() < 0.025 ? 2.2 + Math.random() * 2.2 : 0.45 + Math.random() * 1.1;
-            gKind[g] = 0;
+        return { U: U, P: P };
+    }
+
+    /* ── Shaders ──────────────────────────────────────────────────────── */
+    var HEAD = '#version 300 es\nprecision highp float; precision highp int; precision highp sampler2D;\n';
+    function f(v) { var s = v.toPrecision(9); return /[.e]/.test(s) ? s : s + '.0'; }
+    var QUAD = HEAD + 'void main() { vec2 p = vec2(float((gl_VertexID & 1) << 2), float((gl_VertexID & 2) << 1)) - 1.0; gl_Position = vec4(p, 0.0, 1.0); }';
+
+    // The gas, drawn once into a texture: across = once round the disc, up = outward (log r).
+    // R strands, G clouds, B the finest strands, A the large wisps that shape the outer edge.
+    var BAKE = HEAD + `
+uniform vec2 uSize; out vec4 o;
+uvec2 h2(uvec2 v) { v = v * 1664525u + 1013904223u; v.x += v.y * 1664525u; v.y += v.x * 1664525u; v ^= v >> 16u; v.x += v.y * 1664525u; v.y += v.x * 1664525u; v ^= v >> 16u; return v; }
+vec2 rnd(ivec2 c, int per, int s) { c.x = ((c.x % per) + per) % per; return vec2(h2(uvec2(c.x + s * 7919, c.y + 4096 + s * 131))) / 4294967296.0; }
+vec2 grd(ivec2 c, int per, int s) { float a = rnd(c, per, s).x * 6.2831853; return vec2(cos(a), sin(a)); }
+float ns(vec2 p, int per, int s) {
+    vec2 i = floor(p), q = p - i; ivec2 c = ivec2(i); vec2 w = q * q * q * (q * (q * 6.0 - 15.0) + 10.0);
+    return 1.414 * mix(mix(dot(grd(c, per, s), q), dot(grd(c + ivec2(1, 0), per, s), q - vec2(1, 0)), w.x),
+                       mix(dot(grd(c + ivec2(0, 1), per, s), q - vec2(0, 1)), dot(grd(c + ivec2(1, 1), per, s), q - vec2(1, 1)), w.x), w.y);
+}
+float fb(vec2 uv, vec2 fr, int oct, float gain, int s) {
+    float a = 1.0, t = 0.0, n = 0.0; int per = int(fr.x); vec2 q = fr;
+    for (int i = 0; i < oct; i++) { t += a * ns(uv * q, per, s + i); n += a; a *= gain; per *= 2; q = vec2(float(per), q.y * 2.0); }
+    return t / n;
+}
+void main() {
+    vec2 uv = gl_FragCoord.xy / uSize;
+    float w1 = fb(uv, vec2(3.0, 5.0), 4, 0.5, 11), w2 = fb(uv + vec2(0.0, w1 * 0.05), vec2(7.0, 13.0), 4, 0.5, 23);
+    vec2 q = uv + vec2(0.0, w1 * 0.030 + w2 * 0.012);            // the strands wander, merge and part
+    float s1 = fb(q, vec2(5.0, 26.0), 4, 0.60, 37), s2 = fb(q, vec2(13.0, 110.0), 3, 0.66, 53), s3 = fb(q + vec2(0.0, w2 * 0.004), vec2(29.0, 400.0), 2, 0.7, 71);
+    float strands = 0.5 + 1.10 * s1 + 0.80 * s2 + 0.60 * s3;
+    float ridge = 1.0 - abs(fb(q, vec2(9.0, 44.0), 3, 0.55, 91)) * 3.2;      // thin bright filaments
+    strands = mix(strands, strands + 0.45 * max(ridge, 0.0) - 0.12, 0.75);
+    vec2 c = uv + vec2(w1 * 0.05, w2 * 0.05);
+    float clouds = 0.5 + 1.45 * fb(c, vec2(7.0, 9.0), 6, 0.58, 113);
+    float micro = 0.5 + 1.2 * fb(q + vec2(0.0, w2 * 0.006), vec2(23.0, 760.0), 2, 0.8, 131);
+    float wisps = 0.5 + 1.1 * fb(uv + vec2(w2 * 0.03, w1 * 0.06), vec2(4.0, 7.0), 5, 0.6, 173);
+    o = clamp(vec4(strands, clouds, micro, wisps), 0.0, 1.0);
+}`;
+
+    var TRACE = HEAD + `
+uniform sampler2D tU, tP, tGas, tBloom;
+uniform vec2 uRes, uCen; uniform float uPx, uK;                  // canvas, hole centre, shadow radius in pixels, slope per pixel
+uniform vec4 uView;                                              // sin/cos elevation, cos/sin roll
+uniform float uAz, uT, uFade, uExplode, uGain, uBloomK; uniform vec3 uHot, uMid, uCool; uniform int uMode, uN;
+uniform float uBend, uTint, uOut;                                // light bending, front/back colouring, size of the disc
+out vec4 o;
+const float PI = 3.14159265359, D = ${f(CAM_D)}, BC = ${f(B_C)}, BI = ${f(B_IN)}, BM = ${f(B_MAX)}, RI = ${f(R_IN)}, RO = ${f(R_OUT)};
+const float LV = ${f(Math.log(R_OUT / R_IN))}, H = 0.0065;       // the disc's half-thickness, as a share of its radius
+const float PER = 26.0, SPIN = 1.75;
+
+float gPsiE, gPsiP, gdP, gB; int gK; float gRow;                 // this ray: sweep to the table's end, to its closest point, and its row
+vec4 P1(int row, float x) { x = clamp(x, 0.0, 1.0) * float(${NL - 1}); float i = min(floor(x), float(${NL - 2})); return mix(texelFetch(tP, ivec2(int(i), row), 0), texelFetch(tP, ivec2(int(i) + 1, row), 0), x - i); }
+// u, du/dpsi and du/db after sweeping psi, before the closest point
+vec3 path(float psi) {
+    float q = clamp(psi / gPsiE, 0.0, 1.0) * float(${NQ - 1}), j = min(floor(q), float(${NQ - 2})), t = q - j, h = gPsiE / float(${NQ - 1});
+    float x = gRow * float(${NX - 1}), i = min(floor(x), float(${NX - 2})); int c = int(j), r = int(i) + gK * ${NX};
+    vec4 a = mix(texelFetch(tU, ivec2(c, r), 0), texelFetch(tU, ivec2(c, r + 1), 0), x - i), b = mix(texelFetch(tU, ivec2(c + 1, r), 0), texelFetch(tU, ivec2(c + 1, r + 1), 0), x - i);
+    float t2 = t * t, t3 = t2 * t;
+    vec2 v = (2.0 * t3 - 3.0 * t2 + 1.0) * a.xz + (t3 - 2.0 * t2 + t) * h * a.yw + (3.0 * t2 - 2.0 * t3) * b.xz + (t3 - t2) * h * b.yw;
+    return vec3(v.x, mix(a.y, b.y, t), v.y);
+}
+vec3 light(float psi) {                                          // the same along the whole path: it is a mirror image about the closest point
+    if (psi <= gPsiE || gB < BC) return path(psi);
+    vec3 v = path(2.0 * gPsiP - psi); return vec3(v.x, -v.y, v.z + v.y * 2.0 * gdP);
+}
+// With the bending turned down, the same sweep along a straight line, or anything in between. th: angle between the ray and the hole.
+vec3 ray(float psi, float s, float so, float th, float dsc) {
+    if (uBend >= 1.0) return light(psi);
+    vec3 v = vec3(0.0); bool out2 = gK == 1 || gB > BC;
+    if (psi > so && !(out2 && psi > 2.0 * gPsiP - so)) v = psi > gPsiE && (!out2 || psi < 2.0 * gPsiP - gPsiE) ? vec3(1.0 / RI + (out2 ? min(psi - gPsiE, 2.0 * gPsiP - gPsiE - psi) : psi - gPsiE) / gB, 0.0, 0.0) : light(psi);
+    float e = sqrt(1.0 - 1.0 / D), bs = gB * e, sn = sin(s + th), cn = cos(s + th);
+    vec3 l = vec3(sn / bs, cn / bs, 0.0); l.z = cn * e / (D * cos(th) * bs) - sn * e / (bs * bs) - l.y * dsc;
+    return mix(l, v, uBend);
+}
+// The gas at radius r, angle phi; g1 and g2 say how far one pixel right and up reaches on the disc (dr, dphi).
+void gas(float r, float phi, vec2 g1, vec2 g2, out vec3 S, out float tau) {
+    float om = SPIN * inversesqrt(r * r * r), dom = -1.5 * om / r, ph = uT / PER;
+    float f1 = fract(ph), f2 = fract(ph + 0.5), w = abs(2.0 * f1 - 1.0), t1 = (f1 - 0.5) * PER, t2 = (f2 - 0.5) * PER;
+    float v = log(r / RI) / LV; vec2 k = vec2(1.0 / 6.2831853, 1.0 / (r * LV));
+    vec4 a = textureGrad(tGas, vec2((phi - om * t1) * k.x, v), vec2((g1.y - dom * t1 * g1.x) * k.x, g1.x * k.y), vec2((g2.y - dom * t1 * g2.x) * k.x, g2.x * k.y));
+    vec4 b = textureGrad(tGas, vec2((phi - om * t2) * k.x + 0.37, v), vec2((g1.y - dom * t2 * g1.x) * k.x, g1.x * k.y), vec2((g2.y - dom * t2 * g2.x) * k.x, g2.x * k.y));
+    vec4 n = mix(a, b, w); n = 0.5 + (n - 0.5) * inversesqrt(w * w + (1.0 - w) * (1.0 - w));      // two layers trade places without the picture going flat
+    float calm = 1.0 - smoothstep(3.0, 4.5, r);                  // close to the inner edge the strands run into even rings, so the edge is clean
+    if (calm > 0.0) { vec4 e = textureGrad(tGas, vec2(0.137, v), vec2(0.0, g1.x * k.y), vec2(0.0, g2.x * k.y)); n.xz = mix(n.xz, e.xz, 0.9 * calm); n.y = mix(n.y, 0.5 * e.y + 0.32, 0.72 * calm); }
+    float fp = length(vec2(g1.x, g2.x));                         // the edges widen with the pixel, so far images never sparkle
+    float edge = r + (n.w - 0.5) * 3.4;
+    float inner = smoothstep(2.85 - fp, 3.45 + fp, r + (n.y - 0.5) * 0.12), outer = 1.0 - smoothstep(5.2 * uOut, 11.6 * uOut, edge);
+    outer *= outer * (1.0 - smoothstep(12.0, 15.0, r));
+    float st = clamp(n.x + 0.75 * (n.z - 0.5), 0.0, 1.4), cl = clamp(n.y, 0.0, 1.2);
+    float x = 3.3 / r, heat = clamp(x * sqrt(x) * (0.36 + 0.85 * st) * (0.45 + 0.55 * inner), 0.0, 1.4);
+    float dens = inner * outer * (0.16 + 0.3 * st + 1.35 * st * st) * (0.42 + 0.95 * cl * cl + 0.45 * cl);
+    tau = 2.6 * dens * (0.55 + 0.45 * x);
+    float I = pow(x, 1.05) * (0.20 + 0.25 * st + 1.75 * st * st) * (0.45 + 1.05 * cl) * inner;
+    vec3 c = heat < 0.55 ? mix(uCool, uMid, heat / 0.55) : mix(uMid, uHot, min((heat - 0.55) / 0.5, 1.0) * smoothstep(0.35, 1.3, I));
+    S = c * I;
+}
+void main() {
+    vec2 q0 = gl_FragCoord.xy - uCen; q0 = vec2(uView.z * q0.x + uView.w * q0.y, -uView.w * q0.x + uView.z * q0.y);
+    float q = max(length(q0), 1e-3), ta = q * uK, ca = inversesqrt(1.0 + ta * ta), fac = D / sqrt(1.0 - 1.0 / D);
+    float b = max(fac * ta * ca, 0.003), db = fac * uK * ca * ca * ca;       // aim of this pixel's light, and the change per pixel
+    vec3 col = vec3(0.0); float acc = 0.0, cap = clamp((mix(1.0, BC, uBend) - b) / db + 0.5, 0.0, 1.0), th = atan(ta);
+    if (b < BM - 1e-3 && uFade > 0.0) {
+        gB = b; gdP = 0.0;
+        float so;
+        if (b < BI) {
+            gK = 0; gRow = 1.0 - sqrt(max(1.0 - b / BI, 0.0)); vec4 p = P1(0, gRow); gPsiE = p.x; so = p.y; gPsiP = 0.0;
+            if (b > BC) { vec4 l = P1(2, (log(max(b / BC - 1.0, 1e-6)) - ${f(L0)}) / ${f(L1 - L0)}); gPsiP = l.x; gdP = l.z; }
+        } else { gK = 1; gRow = 1.0 - sqrt(max(1.0 - (b - BI) / (BM - BI), 0.0)); vec4 p = P1(1, gRow), p2 = P1(1, gRow + 0.004); gPsiE = gPsiP = p.x; so = p.y;
+            float g2 = min(gRow + 0.004, 1.0); gdP = (p2.x - p.x) / max((BM - BI) * ((1.0 - gRow) * (1.0 - gRow) - (1.0 - g2) * (1.0 - g2)), 1e-4); }
+        // where the eye sits on the path: straight-line angle plus the first bit of bending
+        float ib = 1.0 / b, w2 = max(ib * ib - 1.0 / (D * D), 1e-9), rw = sqrt(w2), sc = asin(min(b / D, 1.0)) - 0.5 * (ib * ib / rw + rw - 2.0 * ib), dsc = 1.0 / sqrt(D * D - b * b);
+        float se = uView.x, ce = uView.y, cx = q0.x / q, sx = q0.y / q;
+        vec3 C = vec3(0.0, se, ce), X = vec3(1.0, 0.0, 0.0), Y = vec3(0.0, ce, -se), T = cx * X + sx * Y, T2 = -sx * X + cx * Y;
+        float si = max(sqrt(se * se + sx * sx * ce * ce), 1e-4), s0 = atan(-se, sx * ce);         // tilt of this ray's plane, and where it cuts the disc
+        float w = si > 2.3 * H ? asin(2.3 * H / si) : 0.5 * PI;
+        float N = float(uN);
+        for (int seg = 0; seg < 2; seg++) {
+            float a, z;
+            if (seg == 0) { a = max(so, sc); z = gK == 1 ? 2.0 * gPsiP - so : gPsiE; }
+            else { if (gK == 1 || b <= BC || uBend < 1.0) break; a = 2.0 * gPsiP - gPsiE; z = 2.0 * gPsiP - so; }
+            if (uBend < 1.0) { z = max(gK == 1 || b > BC ? 2.0 * gPsiP - so : gPsiE, sc + PI); a = sc; }
+            float k0 = ceil((a - w - s0 - sc) / PI);
+            for (int j = 0; j < 3; j++) {
+                float pk = s0 + sc + (k0 + float(j)) * PI;
+                float lo = max(a, pk - w), hi = min(z, pk + w);
+                if (hi <= lo) { if (pk - w > z) break; continue; }
+                float dp = (hi - lo) / N;
+                for (int i = 0; i < uN; i++) {
+                    float psi = lo + (float(i) + 0.5) * dp, s = psi - sc; vec3 L = ray(psi, s, so, th, dsc); float r = 1.0 / max(L.x, 1e-3);
+                    if (r > RO || r < RI) continue;
+                    vec3 p = C * cos(s) + T * sin(s), dpds = -C * sin(s) + T * cos(s);
+                    float lat = p.y / H, ys = dpds.y, dchi = 1.0 / q;
+                    float ds = -(cx * ce * sin(s)) * ys / (ys * ys + H * H);
+                    vec3 dT = dpds * ds + T2 * sin(s); float pl = max(dot(p.xz, p.xz), 1e-4);
+                    vec2 g2 = vec2(-r * r * L.y * ds, (p.x * dT.z - p.z * dT.x) / pl) * dchi;
+                    vec2 g1 = vec2(-r * r * (L.z + L.y * dsc) * db, 0.0);
+                    vec2 st = vec2(-r * r * L.y, (p.x * dpds.z - p.z * dpds.x) / pl) * dp;             // blur to the distance between samples
+                    g1 = st + (st.x * g1.x < 0.0 ? -g1 : g1);
+                    vec3 S; float tau; gas(r, atan(p.z, p.x) + uAz, g1, g2, S, tau);
+                    if (uTint > 0.0) { float m = max(S.r, max(S.g, S.b)); S = mix(S, (mix(vec3(0.10, 0.36, 1.0), vec3(1.0, 0.42, 0.09), smoothstep(-0.18, 0.18, p.z / r)) + 0.22 * smoothstep(0.7, 2.6, m)) * m, uTint); }
+                    if (uBend < 1.0 && s + th > 0.5 * PI) tau *= 1.0 - cap;                               // behind the bare hole
+                    float al = 1.0 - exp(-tau * r / (1.7724539 * H * b) * exp(-lat * lat) * dp);
+                    col += (1.0 - acc) * al * S; acc += (1.0 - acc) * al;
+                }
+                acc = 1.0 - (1.0 - acc) * (1.0 - smoothstep(0.08, 0.55, acc));                       // what lies behind the gas shows only where the gas is thin
+                if (acc > 0.995) break;
+            }
+            if (acc > 0.995) break;
+            if (seg == 0) {                                      // light that circled the hole many times: a hair-thin line on the shadow's edge
+                float lw = max(0.0085, 1.1 * db), e = (b - BC - 0.012) / lw;
+                col += (1.0 - acc) * uBend * uBend * uBend * mix(uMid, uHot, 0.5) * (0.0085 / lw) * exp(-e * e);
+            }
         }
     }
-    var gGeo = new THREE.BufferGeometry();
-    gGeo.setAttribute('position', new THREE.BufferAttribute(gPos, 3));
-    gGeo.setAttribute('aRandom', new THREE.BufferAttribute(gRnd, 3));
-    gGeo.setAttribute('aScale', new THREE.BufferAttribute(gScl, 1));
-    gGeo.setAttribute('aKind', new THREE.BufferAttribute(gKind, 1));
+    col *= uGain;
+    float a = 1.0 - (1.0 - acc) * (1.0 - cap);
+    float k = uFade * (1.0 - uExplode) * (1.0 - uExplode);
+    if (uMode == 1) { o = vec4(col * k, 1.0); return; }           // the glow is made from a small copy of the same picture
+    col *= k; a *= k;
+    vec3 bl = texture(tBloom, gl_FragCoord.xy / uRes).rgb * uBloomK; bl *= 1.0 - 0.9 * cap * (1.0 - acc);
+    col += bl * mix(vec3(1.0), uMid / max(max(uMid.r, uMid.b), 1e-3), 0.5 * (1.0 - uTint));
+    col = 1.0 - exp(-col); col = pow(col, vec3(1.0 / 2.2));
+    float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+    col = max(col + n / 255.0 * step(1e-4, max(col.r, a)), 0.0);
+    o = vec4(col, clamp(max(a, max(col.r, max(col.g, col.b))), 0.0, 1.0));
+}`;
 
-    var BH = FORM === 'blackhole';
-    function makeGalaxyMaterial(secondary) {
-        return new THREE.ShaderMaterial({
-            transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-            uniforms: {
-                uTime: { value: 0 }, uSize: { value: isMobile ? 19 : 22 }, uPixelRatio: { value: DPR }, uDens: { value: DENS_K },
-                uSpin: { value: BH ? 0.3 : 0.09 }, uSpinPow: { value: BH ? 1.85 : 1.0 },
-                uOpacity: { value: 1 }, uRadius: { value: RADIUS }, uInner: { value: DISC_IN },
-                uInside: { value: new THREE.Color('#FFE3C2') }, uOutside: { value: new THREE.Color('#4F78A8') },
-                uExplode: { value: 0 },
-                uBH: { value: new THREE.Vector3(0, 0, -8) }, uRs: { value: BH ? RS * LENS_K : 0 }, uShadow: { value: SHADOW },
-                uSecondary: { value: secondary ? 1 : 0 }, uFlow: { value: BH ? DISC_FLOW : 0 }, uDoppler: { value: BH ? 0.4 : 0 }, uPlunge: { value: PLUNGE }
-            },
-            vertexShader: [
-                'uniform float uTime; uniform float uSize; uniform float uPixelRatio; uniform float uRadius; uniform float uInner; uniform float uSpin; uniform float uSpinPow; uniform float uDens;',
-                'uniform vec3 uInside; uniform vec3 uOutside; uniform float uExplode;',
-                'uniform vec3 uBH; uniform float uRs; uniform float uShadow; uniform float uSecondary; uniform float uFlow; uniform float uDoppler; uniform float uPlunge;',
-                'attribute vec3 aRandom; attribute float aScale; attribute float aKind;',
-                'varying vec3 vColor; varying float vAlpha;',
-                // The disc flow (see DISC_S above). Angles come from integrating the spin along the way in, never
-                // from time x spin, so every particle orbits at exactly the speed of its current radius at any hour.
-                'const float DS = ' + DISC_S.toFixed(3) + '; const float CP = ' + DISC_CP.toFixed(3) + ';',
-                'const float SI = ' + STREAM_IN.toFixed(4) + '; const float SO = ' + STREAM_OUT.toFixed(4) + '; const float SK = ' + STREAM_K.toFixed(6) + '; const float SA = ' + STREAM_A.toFixed(6) + ';',
-                'float discBase(float c) { float al = pow(uInner, 1.0 - DS); return al + (pow(uRadius, 1.0 - DS) - al) * c; }',
-                'float discR(float c) { return c >= 0.0 ? pow(discBase(c), 1.0 / (1.0 - DS)) : mix(uInner, uPlunge, -c / CP); }',
-                'float discC(float r) { float al = pow(uInner, 1.0 - DS); return r >= uInner ? (pow(r, 1.0 - DS) - al) / (pow(uRadius, 1.0 - DS) - al) : -CP * (uInner - r) / (uInner - uPlunge); }',
-                'float discTurn(float c) {',                                                    // angle swept from the rim down to c
-                '  float be = pow(uRadius, 1.0 - DS) - pow(uInner, 1.0 - DS); float m1 = 1.0 - uSpinPow / (1.0 - DS);',
-                '  float k = uSpin / (uFlow * m1 * be);',
-                '  if (c >= 0.0) return k * (pow(discBase(1.0), m1) - pow(discBase(c), m1));',
-                '  float plunge = 1.0 - smoothstep(uPlunge, uInner, discR(c));',
-                '  return k * (pow(discBase(1.0), m1) - pow(discBase(0.0), m1)) - c / uFlow * uSpin / pow(uInner, uSpinPow) + plunge * plunge * 3.0;',
-                '}',
-                'void main() {',
-                '  vec3 p = position; float ang = atan(p.x, p.z); float r0 = length(p.xz);',
-                '  vec3 q; vec3 tdir = vec3(0.0); float fade = 1.0; float tcol = 0.0; float plungeK = 0.0;',
-                '  if (aKind < 0.5 && uFlow > 0.0) {',
-                // disc: accretion inflow that hugs tighter as it goes; below the inner edge matter plunges into
-                // the hole (tighter spiral, fading) before it is reborn, fading in, at the rim
-                '    float c0 = discC(r0);',
-                '    float c = mod(c0 + CP - uTime * uFlow, 1.0 + CP) - CP;',
-                '    float r = discR(c);',
-                '    fade *= smoothstep(1.0, 0.9, c) * smoothstep(-CP, -CP * 0.6, c);',             // reborn at the rim, gone at the floor: never pops
-                '    float plunge = 1.0 - smoothstep(uPlunge, uInner, r);',
-                '    ang += discTurn(c) - discTurn(c0);',
-                '    float t0 = clamp((r0 - uInner) / (uRadius - uInner), 0.0, 1.0);',
-                '    tcol = clamp((r - uInner) / (uRadius - uInner), 0.0, 1.0);',
-                '    vec3 thick = (vec3(0.02, 0.012, 0.02) + vec3(0.08, 0.09, 0.08) * tcol) / (vec3(0.02, 0.012, 0.02) + vec3(0.08, 0.09, 0.08) * t0);',   // thin inside, thicker out, wherever it was born
-                '    q = vec3(sin(ang) * r, 0.0, cos(ang) * r) + aRandom * thick * vec3(1.0, 0.3, 1.0) * (1.0 - plunge * 0.7);',   // a thin, flat disc
-                '    tdir = vec3(cos(ang), 0.0, -sin(ang));',
-                '    fade *= 1.0 - plunge * 0.55; plungeK = plunge;',
-                '  } else if (aKind < 0.5) {',                                                    // the galaxy: plain rotation
-                '    ang += uTime * uSpin / pow(max(r0, 0.6), uSpinPow);',
-                '    q = vec3(sin(ang) * r0, 0.0, cos(ang) * r0) + aRandom;',
-                '    tdir = vec3(cos(ang), 0.0, -sin(ang));',
-                '    tcol = clamp((r0 - uInner) / (uRadius - uInner), 0.0, 1.0);',
-                '  } else if (aKind < 1.5) {',
-                // the tail keeps its shape while its matter drifts out along it: u = r^(1 + spin power) climbing
-                // linearly moves each particle along the spiral at the disc's own angular speed for its radius
-                '    float E = 1.0 + uSpinPow;',
-                '    float life = 16.0 + 20.0 * fract(aScale * 2.71 + aRandom.y * 19.3);',
-                '    float tau = fract(fract(aScale * 5.13 + aRandom.x * 37.1 + aRandom.z * 11.7) + uTime / life);',
-                '    float r = pow(pow(r0, E) + E * uSpin / SK * life * tau, 1.0 / E);',
-                '    float s = clamp((SO - r) / (SO - SI), 0.0, 1.0), s0 = clamp((SO - r0) / (SO - SI), 0.0, 1.0);',   // 1 at the disc, 0 at the far end
-                '    float a1 = SA - SK * (SO - r);',
-                '    q = vec3(sin(a1) * r, 1.6 * (1.0 - s) * (1.0 - s), cos(a1) * r) + aRandom * (0.05 + 0.5 * (1.0 - s)) / (0.05 + 0.5 * (1.0 - s0));',   // widening as it leaves
-                '    float vr = uSpin / (SK * pow(r, uSpinPow)), vt = uSpin * pow(r, 1.0 - uSpinPow);',                       // outward and orbital speed
-                '    tdir = normalize(vec3(cos(a1), 0.0, -sin(a1)) * vt + vec3(sin(a1), 3.2 * (1.0 - s) / (SO - SI), cos(a1)) * vr);',
-                '    fade = smoothstep(0.0, 0.12, tau) * (1.0 - smoothstep(0.7, 1.0, tau)) * (1.0 - smoothstep(SO - 0.6, SO + 0.6, r));',
-                '    tcol = clamp((r - uInner) / (uRadius - uInner), 0.0, 1.0);',
-                '  } else if (aKind > 2.5) {',
-                // corona: orbits on inclined planes around the hole (Rodrigues rotation about the orbit normal)
-                '    vec3 nrm = normalize(aRandom); float cr = length(p);',
-                '    float ca = uTime * 0.32 / pow(max(cr, 0.8), 1.5);',
-                '    q = p * cos(ca) + cross(nrm, p) * sin(ca) + nrm * dot(nrm, p) * (1.0 - cos(ca));',
-                '    fade = 0.7; tcol = 0.7;',
-                '  } else {',
-                '    float h0 = abs(p.y); float dn = sign(p.y);',
-                '    float h = 0.4 + mod(h0 - 0.4 + uTime * 0.9 * (0.7 + aScale * 0.4), 5.6);',
-                '    float rad = 0.05 + 0.15 * h;',
-                '    float a2 = ang + uTime * 1.1 + h * 0.5;',
-                '    q = vec3(cos(a2) * rad, dn * h, sin(a2) * rad) + aRandom * (0.2 + 0.15 * h);',
-                '    fade = (1.0 - h / 6.2) * smoothstep(0.4, 1.1, h); tcol = 1.0;',   // fade in where each jet particle is reborn, instead of popping in
-                '  }',
-                '  float ex = uExplode * uExplode;',
-                '  q += normalize(q + vec3(0.001, 0.0, 0.0)) * ex * 18.0 + aRandom * ex * 12.0;',
-                '  vec3 pv = (modelViewMatrix * vec4(q, 1.0)).xyz;',
-                '  float dop = 0.0;',
-                '  if (aKind < 1.5) { vec3 tv = normalize((modelViewMatrix * vec4(tdir, 0.0)).xyz); dop = dot(tv, -normalize(pv)) * uDoppler; }',
-                '  float bright = 1.0 + 0.4 * dop;',
-                '  float Ds = length(pv); float Dl = length(uBH);',
-                '  vec3 axis = uBH / Dl; vec3 dir = pv / Ds;',
-                '  float cb = clamp(dot(dir, axis), -1.0, 1.0); float beta = acos(cb);',
-                '  float Dls = Ds - Dl;',
-                '  float DlsS = Dls * smoothstep(0.0, 0.6, Dls);',                          // soft start: lensing fades in as matter passes behind the hole, with no corner in its path
-                '  float tE2 = 2.0 * uRs * DlsS / (Dl * Ds);',
-                '  float root = sqrt(beta * beta + 4.0 * tE2);',
-                '  float theta = uSecondary > 0.5 ? 0.5 * (beta - root) : 0.5 * (beta + root);',
-                '  vec3 perp = dir - axis * cb; float pl = length(perp);',
-                '  vec3 pn = pl > 1e-4 ? perp / pl : normalize(cross(axis, vec3(0.0, 1.0, 0.0)));',
-                // matter almost straight behind the hole would swing its image round the ring as it passes (dots racing
-                // round the edge). Lean those images toward straight up or down instead, so the far side of the thin disc
-                // stacks into a calm arc over the shadow and its second image into one under it.
-                '  vec3 upv = normalize(vec3(0.0, 1.0, 0.0) - axis * axis.y);',
-                '  vec3 rgv = normalize(cross(upv, axis));',
-                '  float pu = dot(perp, rgv), pw = dot(perp, upv), sa0 = atan(uShadow, Dl);',
-                '  float wS = pw + 0.5 * sa0 * pw / sqrt(pw * pw + 0.0025 * sa0 * sa0);',   // pushed up (or down) by a smooth sign: no flip, no race
-                '  float behind0 = smoothstep(-0.3, 2.4, Ds - Dl * cb);',
-                '  float liftK = behind0 * (1.0 - smoothstep(0.0, 1.9 * sa0, abs(pu)));',   // only matter close to straight behind the hole leans up or down; matter off to the sides keeps its place, so the band runs into the ring with no step
-                '  pn = normalize(mix(pn, normalize(rgv * pu + upv * wS), liftK));',   // matter in front is left exactly where it is
-                '  float shadowAng = atan(uShadow, Dl);',
-                // how far behind the hole's plane this matter is, as a smooth 0..1 instead of a hard flag: matter
-                // that spirals through the plane (the jets, the plunge) used to jump between the ring and the
-                // shadow's face as it crossed
-                '  float behind = smoothstep(-0.3, 2.4, Ds - Dl * cb);',
-                '  float inShadow = abs(theta) < shadowAng ? 1.0 : 0.0;',
-                // light from behind that would land inside the shadow piles up at its edge instead (the photon
-                // ring), fading the deeper it came from; light from in front simply crosses the disc
-                '  float visible = 1.0;',
-                '  if (behind > 0.0) {',
-                '    float ath = abs(theta); float sgn = (theta < 0.0 || uSecondary > 0.5) ? -1.0 : 1.0;',   // the second image is always on the far side
-                // continuous at the rim: just outside it the image is held at the ring, so nothing jumps as it crosses
-                // a smooth maximum of the two rules (pushed out to the ring from inside, held at the ring just
-                // outside it), so paths bend round the rim instead of kinking where one rule hands over to the other
-                '    float xa = ath / shadowAng - 1.02; float xb = 0.3 * (1.0 - ath / shadowAng);',
-                '    float thB = shadowAng * (1.02 + 0.5 * (xa + xb + sqrt((xa - xb) * (xa - xb) + 0.0025)));',
-                '    float fB = inShadow > 0.5 ? smoothstep(0.3, 1.0, ath / shadowAng) : 1.0;   // light from deep inside the shadow fades instead of piling into a bar at the rim',
-                // matter almost straight behind the hole: its image would race around the ring (its angle swings
-                // as fast as speed / offset), which reads as dots zipping round the edge. Let it fade out there.
-                '    float fastK = (aKind < 0.5) ? 1.0 - smoothstep(0.12, 0.45, tcol) : 1.0;',   // the fast inner disc (and the corona, the tail) would race round the ring: they fade out there
-                '    fB *= mix(smoothstep(0.0, 0.08, beta / shadowAng), smoothstep(0.3, 0.7, beta / shadowAng), fastK);',
-                '    if (aKind > 2.5) fB *= smoothstep(1.0, 2.2, beta / shadowAng);',   // the corona's steep orbits swing fastest: keep it off the ring
-                '    theta = sgn * mix(ath, thB, uSecondary > 0.5 ? 1.0 : behind);',              // the second image always sits at the ring
-                '    if (uSecondary < 0.5) { float a2 = abs(theta); float a3 = shadowAng * 1.02 + max(a2 - shadowAng * 1.02, 0.0) * 0.38; vec3 dnV = normalize((modelViewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz); float eK = smoothstep(0.5, 0.2, abs(dot(dnV, axis))); float cK = mix(1.0, max(smoothstep(2.6 * sa0, 1.2 * sa0, abs(pu)), smoothstep(0.35, 0.8, abs(dot(pn, upv)))), eK); theta = sign(theta) * mix(a2, min(a2, a3), behind * cK); }',   // seen near edge-on, only the arcs over and under the shadow are drawn in tight, so the band at the sides runs into the ring with no bump; seen from above, the whole far side still arches over   // the far side hugs the shadow in a tight arc
-                '    float behindF = max(smoothstep(-0.1, 1.0, Ds - Dl * cb), smoothstep(0.0, 0.25, liftK));',   // the fades start as soon as matter starts to bend, so nothing races round the rim while the bend eases in
-                '    fade *= mix(1.0, fB, behindF) * (1.0 + 0.3 * behind);',
-                '  }',
-                // matter in front of the hole: keep the void dark, but ramp the dimming in from the rim so the band
-                // crossing the shadow has no step where it enters (in front of the shadow, nothing really dims)
-                '  if (inShadow > 0.5 && behind < 1.0) {',
-                '    float deep = smoothstep(shadowAng, shadowAng * 0.55, abs(theta));',
-                '    float fF = 1.0;',
-                '    if (aKind > 1.5 && aKind < 2.5) fF = mix(1.0, 0.02, deep);',
-                '    if (aKind < 0.5) fF = mix(1.0, (1.0 - plungeK) * 0.55, deep);',
-                '    fade *= mix(fF, 1.0, behind);',
-                '  }',
-                '  if (uSecondary > 0.5 && tE2 <= 0.0) visible = 0.0;',
-                '  if (uSecondary > 0.5) fade *= smoothstep(0.15, 0.6, behind) * smoothstep(0.0, 0.25, Dls);',                                 // the second image only exists for matter behind the hole: it fades in as matter crosses, never pops
-                // the photon ring is a glow, not a wire: near the shadow edge, jitter the angle a little and use
-                // bigger, dimmer points
-                '  float edgeK = 1.0 - smoothstep(0.0, 0.42 * shadowAng, abs(abs(theta) - shadowAng * 1.08));',
-                '  theta += (fract(aScale * 13.7 + aRandom.y * 31.0) - 0.5) * 0.16 * shadowAng * edgeK;',
-                '  fade *= 1.0 - 0.45 * edgeK;',
-                '  vec3 nd = axis * cos(theta) + pn * sin(theta);',
-                '  pv = nd * Ds;',
-                '  gl_Position = projectionMatrix * vec4(pv, 1.0);',
-                '  float sizeK = (aKind < 0.5 ? (0.88 - 0.45 * tcol) : 1.0) * (1.0 + 1.3 * edgeK);',  // hot inside, faint far out, soft at the ring
-                '  float ps = 1.2 * uSize * aScale * uPixelRatio * bright * sizeK * (1.0 / max(-pv.z, 0.1));',   // a little bigger: the crisp profile carries less light at the edge
-                '  float psMin = 1.8;',                                                   // device pixels: below this a soft dot aliases and shimmers
-                '  gl_PointSize = max(ps, psMin);',
-                '  float areaK = ps < psMin ? (ps * ps) / (psMin * psMin) : 1.0;',
-                '  vec3 base = (aKind > 1.5 && aKind < 2.5) ? mix(uOutside, vec3(1.0), 0.55) : mix(uInside, uOutside, pow(tcol, 0.7));',
-                '  if (aKind < 0.5) base = mix(mix(uInside, vec3(1.0, 0.97, 0.93), 0.4), base, smoothstep(0.0, 0.16, tcol));',   // white-hot at the inner edge
-                '  base *= 0.9 + 0.2 * fract(aScale * 7.31 + aRandom.x * 41.7);',                                             // a little variety grain to grain
-                '  vColor = mix(base, dop > 0.0 ? vec3(1.0) : uOutside, abs(dop) * 0.3);',
-                '  float depthK = clamp(1.0 + (Dl - Ds) * 0.035, 0.82, 1.12);',                                                   // nearer than the hole: brighter; behind it: dimmer
-                '  float kindK = (aKind > 1.5 && aKind < 2.5) ? 0.18 : (aKind > 2.5 ? 0.25 : (aKind > 0.5 ? 0.6 : 1.0));',   // faint jets, quiet corona: the disc carries the look
-                '  vAlpha = visible * fade * (uSecondary > 0.5 ? 0.6 : 1.0) * uDens * areaK * depthK * kindK * 1.25;',
-                '}'
-            ].join('\n'),
-            fragmentShader: [
-                'uniform float uOpacity; varying vec3 vColor; varying float vAlpha;',
-                'void main() {', SOFT_DISC,
-                '  float d2 = d * d;',
-                '  a = (exp(-d2 * 70.0) + 0.3 * exp(-d2 * 14.0)) * 1.08 * smoothstep(0.5, 0.42, d);',   // crisp core, faint halo, no hard rim
-                '  gl_FragColor = vec4(vColor, a * uOpacity * vAlpha);',
-                '}'
-            ].join('\n')
+    var DOWN = HEAD + `uniform sampler2D t; uniform vec2 uTo; uniform float uFirst; out vec4 o;
+void main() { vec2 uv = gl_FragCoord.xy / uTo, d = 0.5 / uTo;
+    vec3 c = texture(t, uv).rgb * 4.0 + texture(t, uv + d).rgb + texture(t, uv - d).rgb + texture(t, uv + vec2(d.x, -d.y)).rgb + texture(t, uv + vec2(-d.x, d.y)).rgb; c /= 8.0;
+    if (uFirst > 0.5) c *= smoothstep(0.35, 2.2, max(c.r, max(c.g, c.b))); o = vec4(c, 1.0); }`;
+    var UP = HEAD + `uniform sampler2D t; uniform vec2 uTo; uniform float uW; out vec4 o;
+void main() { vec2 uv = gl_FragCoord.xy / uTo, d = 1.0 / uTo; vec3 c = vec3(0.0);
+    c += texture(t, uv + vec2(-2.0 * d.x, 0.0)).rgb + texture(t, uv + vec2(2.0 * d.x, 0.0)).rgb + texture(t, uv + vec2(0.0, 2.0 * d.y)).rgb + texture(t, uv - vec2(0.0, 2.0 * d.y)).rgb;
+    c += 2.0 * (texture(t, uv + d).rgb + texture(t, uv - d).rgb + texture(t, uv + vec2(d.x, -d.y)).rgb + texture(t, uv + vec2(-d.x, d.y)).rgb);
+    o = vec4(c / 12.0 * uW, 1.0); }`;
+    // Enlarge the softer picture used while moving on a slow device (Catmull-Rom, 5 taps)
+    var BLIT = HEAD + `uniform sampler2D t; uniform vec2 uTo, uFrom; out vec4 o;
+void main() { vec2 p = gl_FragCoord.xy / uTo * uFrom, c = floor(p - 0.5) + 0.5, f = p - c;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
+    vec2 w = w1 + w2, m = (c + w2 / w) / uFrom, a = (c - 1.0) / uFrom, b = (c + 2.0) / uFrom;
+    vec4 s = texture(t, m) * w.x * w.y + texture(t, vec2(a.x, m.y)) * w0.x * w.y + texture(t, vec2(b.x, m.y)) * w3.x * w.y + texture(t, vec2(m.x, a.y)) * w.x * w0.y + texture(t, vec2(m.x, b.y)) * w.x * w3.y;
+    o = max(s / (w.x * w.y + (w0.x + w3.x) * w.y + w.x * (w0.y + w3.y)), 0.0); }`;
+
+    var STAR_V = HEAD + `
+layout(location = 0) in vec4 aPos; layout(location = 1) in float aSeed;       // xyz, size
+uniform vec4 uCam, uProj; uniform vec2 uSpin; uniform float uPR, uSh, uPull; out float vSeed; out float vVis; out float vK;
+void main() {
+    vec3 p = aPos.xyz; p = vec3(uSpin.x * p.x + uSpin.y * p.z, p.y + uCam.w, -uSpin.y * p.x + uSpin.x * p.z);
+    p -= vec3(0.0, uCam.xy); vec3 F = vec3(0.0, uProj.zw), U = vec3(0.0, -uProj.w, uProj.z);             // look direction and up
+    vec3 v = vec3(p.x, dot(p, U), -dot(p, F));
+    vec3 hc = vec3(0.0, uCam.x, uCam.y); vec3 hv = vec3(0.0, -dot(hc, U), dot(hc, F));                   // the hole, seen by the camera
+    float Ds = length(v), Dl = length(hv); vec3 ax = hv / Dl, d = v / Ds; float cb = clamp(dot(ax, d), -1.0, 1.0), be = acos(cb), Dls = max(Ds - Dl, 0.0);
+    float e2 = 7.3 * uSh * uSh * uPull * Dls / Ds, th = 0.5 * (be + sqrt(be * be + 4.0 * e2)); vec3 pp = d - ax * cb; float pl = length(pp);
+    vec3 pn = pl > 1e-4 ? pp / pl : vec3(1.0, 0.0, 0.0);
+    v = (ax * cos(th) + pn * sin(th)) * Ds; vVis = 1.0;
+    gl_Position = vec4(v.x * uProj.x, v.y * uProj.y, 0.0, -v.z);
+    float s = aPos.w * 2.4 * uPR * (40.0 / max(-v.z, 1.0)); vK = min(1.0, s * s / 4.0); gl_PointSize = max(s, 2.0); vSeed = aSeed;
+}`;
+    var STAR_F = HEAD + `uniform float uT, uOp, uTw; uniform vec3 uCol; in float vSeed; in float vVis; in float vK; out vec4 o;
+void main() { float d = length(gl_PointCoord - 0.5) * 2.0; if (d > 1.0) discard; float a = (1.0 - d) * (1.0 - d);
+    a *= mix(0.85, 0.55 + 0.45 * sin(uT * (0.5 + vSeed * 1.5) + vSeed * 50.0), uTw) * uOp * vVis * vK; o = vec4(uCol * a, a); }`;
+    var DUST_V = HEAD + `
+layout(location = 0) in vec4 aPos; layout(location = 1) in float aSeed;
+uniform vec2 uProj; uniform float uT, uPR, uScroll, uDrift; out float vA;
+void main() {
+    vec3 p = aPos.xyz; float near = 1.0 - clamp((-p.z - 2.5) / 10.0, 0.0, 1.0), H = -p.z / uProj.y, W = -p.z / uProj.x;
+    p.x += sin(uT * 0.15 + aSeed * 6.283) * 0.25 * uDrift; p.y += cos(uT * 0.12 + aSeed * 9.0) * 0.2 * uDrift + uScroll * 2.0 * H * (0.22 + 0.38 * near);
+    H *= 1.2; W *= 1.2; p.x = mod(p.x + W, 2.0 * W) - W; p.y = mod(p.y + H, 2.0 * H) - H;
+    gl_Position = vec4(p.x * uProj.x, p.y * uProj.y, 0.0, -p.z); gl_PointSize = aPos.w * uPR * (13.0 / -p.z); vA = 0.35 + 0.65 * near;
+}`;
+    var DUST_F = HEAD + `uniform float uOp; uniform vec3 uCol; in float vA; out vec4 o;
+void main() { float d = length(gl_PointCoord - 0.5) * 2.0; if (d > 1.0) discard; float a = pow(1.0 - d, 1.8) * uOp * vA; o = vec4(uCol * a, a); }`;
+    // The easter egg: the disc bursts into grains, and gathers itself again on the way back
+    var BURST_V = HEAD + `
+layout(location = 0) in vec4 aPos; layout(location = 1) in float aSeed;       // r, angle, and two random numbers
+uniform vec4 uView; uniform vec2 uRes, uCen; uniform float uK, uAz, uE, uPR; out float vA; out float vH;
+void main() {
+    float e = uE * uE, r = aPos.x, a = aPos.y - uAz + e * 1.5 / r; vec3 p = vec3(cos(a) * r, (aPos.z - 0.5) * 0.1 * r, sin(a) * r);
+    p += normalize(p + vec3(0.0, (aPos.z - 0.5) * 6.0, 0.0)) * e * (16.0 + 34.0 * aPos.w) + (vec3(aSeed, aPos.z, aPos.w) - 0.5) * e * 26.0;
+    vec3 C = vec3(0.0, uView.xy), Y = vec3(0.0, uView.y, -uView.x); float z = ${f(CAM_D)} - dot(p, C); vec2 s = vec2(p.x, dot(p, Y)) / max(z, 0.5) / uK;
+    s = vec2(uView.z * s.x - uView.w * s.y, uView.w * s.x + uView.z * s.y) + uCen;
+    gl_Position = z < 1.0 ? vec4(3.0, 3.0, 0.0, 1.0) : vec4(s / uRes * 2.0 - 1.0, 0.0, 1.0);
+    gl_PointSize = clamp((1.6 + 2.6 * aSeed) * uPR * ${f(CAM_D)} / max(z, 4.0), 2.0, 22.0 * uPR); vA = smoothstep(0.0, 0.12, uE) * (1.0 - smoothstep(0.55, 1.0, uE)); vH = clamp(3.4 / r, 0.0, 1.0);
+}`;
+    var BURST_F = HEAD + `uniform vec3 uHot, uMid; in float vA; in float vH; out vec4 o;
+void main() { float d = length(gl_PointCoord - 0.5); if (d > 0.5) discard; float a = exp(-d * d * 22.0) * vA; vec3 c = pow(mix(uMid, uHot, vH), vec3(1.0 / 2.2)); o = vec4(c * a, 0.0); }`;
+
+    // Loose grains beyond the gas. Each one circles at its own speed and is put where its bent light arrives,
+    // by searching the same table for the aim b whose path passes through it.
+    var LOOK = TRACE.slice(TRACE.indexOf('float gPsiE'), TRACE.indexOf('// With the bending'));
+    var GRAIN_V = HEAD + `
+layout(location = 0) in vec4 aPos; layout(location = 1) in float aSeed;       // r, angle, height, size
+uniform sampler2D tU, tP; uniform vec4 uView; uniform vec2 uRes, uCen; uniform float uK, uAz, uT, uPR, uBend, uOut, uBoost; out float vA; out float vH; out float vF;
+` + TRACE.slice(TRACE.indexOf('const float PI'), TRACE.indexOf('float gPsiE')) + LOOK + `
+float reach(float b, float s) {                                  // how deep (1/r) the light aimed at b is after sweeping s
+    gB = b; gdP = 0.0;
+    if (b < BI) { gK = 0; gRow = 1.0 - sqrt(max(1.0 - b / BI, 0.0)); gPsiE = P1(0, gRow).x; gPsiP = b > BC ? P1(2, (log(max(b / BC - 1.0, 1e-6)) - ${f(L0)}) / ${f(L1 - L0)}).x : 99.0; }
+    else { gK = 1; gRow = 1.0 - sqrt(max(1.0 - (b - BI) / (BM - BI), 0.0)); gPsiE = gPsiP = P1(1, gRow).x; }
+    float ib = 1.0 / b, rw = sqrt(max(ib * ib - 1.0 / (D * D), 1e-9)), psi = s + asin(min(b / D, 1.0)) - 0.5 * (ib * ib / rw + rw - 2.0 * ib);
+    if (psi > 2.0 * gPsiP) return -1.0;
+    if (psi > gPsiE && (b < BC || psi < 2.0 * gPsiP - gPsiE)) return 1.0;
+    return light(psi).x;
+}
+void main() {
+    float r = aPos.x, a = aPos.y - uAz + (uT * SPIN) * inversesqrt(r * r * r); vec3 p = vec3(cos(a) * r, aPos.z, sin(a) * r);
+    vec3 C = vec3(0.0, uView.xy), Y = vec3(0.0, uView.y, -uView.x), n = normalize(p); float R = length(p), cs = clamp(dot(n, C), -1.0, 1.0), s = acos(cs), lo = 0.004, hi = BM - 0.01, u = 1.0 / R;
+    for (int i = 0; i < 17; i++) { float m = 0.5 * (lo + hi); if (reach(m, s) > u) lo = m; else hi = m; }
+    float b = 0.5 * (lo + hi), sa = b * sqrt(1.0 - 1.0 / D) / D, q = sa / sqrt(1.0 - sa * sa) / uK; vec2 d = vec2(n.x, dot(n, Y));
+    float dc = dot(p, C), pr = length(vec2(p.x, dot(p, Y))); q = mix(pr / (D - dc) / uK, q, uBend); d = d / max(length(d), 1e-5) * q;
+    d = vec2(uView.z * d.x - uView.w * d.y, uView.w * d.x + uView.z * d.y) + uCen;
+    gl_Position = vec4(d / uRes * 2.0 - 1.0, 0.0, 1.0);
+    float ro = r / min(uOut, 1.0), z = (D - dc) / D, sz = aPos.w * uBoost * uPR / max(z, 0.3); vA = min(1.0, sz * sz / 4.0) * (0.35 + 0.65 * aSeed) * smoothstep(15.0, 12.0, ro) * smoothstep(4.0, 6.5, r) * step(0.0, BM - 0.02 - b) * (dc < 0.0 && pr < 1.0 ? uBend : 1.0);
+    gl_PointSize = max(sz, 2.0); vH = clamp(6.0 / r, 0.0, 1.0); vF = smoothstep(-0.18, 0.18, p.z / r);
+}`;
+    var GRAIN_F = HEAD + `uniform vec3 uMid, uCool; uniform float uOp, uTint; in float vA; in float vH; in float vF; out vec4 o;
+void main() { float d = length(gl_PointCoord - 0.5) * 2.0; if (d > 1.0) discard; float a = exp(-d * d * 3.5) * (1.0 - d * d) * vA * uOp; o = vec4(pow(mix(mix(uCool, uMid, vH), mix(vec3(0.12, 0.4, 1.0), vec3(1.0, 0.46, 0.12), vF), uTint), vec3(1.0 / 2.2)) * a, 0.0); }`;
+
+    /* ── GL plumbing ──────────────────────────────────────────────────── */
+    var G = null;
+    function program(vs, fs) {
+        var p = gl.createProgram();
+        [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]].forEach(function (d) {
+            var s = gl.createShader(d[0]); gl.shaderSource(s, d[1]); gl.compileShader(s);
+            if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error('shader: ' + gl.getShaderInfoLog(s));
+            gl.attachShader(p, s);
         });
+        gl.linkProgram(p);
+        if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error('link: ' + gl.getProgramInfoLog(p));
+        var u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+        for (var i = 0; i < n; i++) { var a = gl.getActiveUniform(p, i); u[a.name] = gl.getUniformLocation(p, a.name); }
+        return { p: p, u: u };
     }
-    var gMat = makeGalaxyMaterial(false);
-    var gMat2 = BH ? makeGalaxyMaterial(true) : null;
-    var gMats = gMat2 ? [gMat, gMat2] : [gMat];
-    var galaxy = new THREE.Points(gGeo, gMat);
-    var gGroup = new THREE.Group();
-    gGroup.add(galaxy);
-    gGroup.rotation.z = FORM === 'blackhole' ? 0.16 : 0.14;                      // opening roll: the band rises gently to the right
-    scene.add(gGroup);
+    function tex(w, h, inner, fmt, type, data, filter, wrapS) {
+        var t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texImage2D(gl.TEXTURE_2D, 0, inner, w, h, 0, fmt, type, data);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrapS || gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        return t;
+    }
+    function target(w, h, hdr) {
+        var t = hdr ? tex(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, null, gl.LINEAR) : tex(w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, null, gl.LINEAR);
+        var fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+        var ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        return { t: t, fb: fb, w: w, h: h, ok: ok };
+    }
+    function drop(r) { if (r) { gl.deleteFramebuffer(r.fb); gl.deleteTexture(r.t); } }
+    function points(data, seeds) {
+        var v = gl.createVertexArray(); gl.bindVertexArray(v);
+        [[data, 4], [seeds, 1]].forEach(function (d, i) { gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, d[0], gl.STATIC_DRAW); gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, d[1], gl.FLOAT, false, 0, 0); });
+        gl.bindVertexArray(null);
+        return { v: v, n: seeds.length };
+    }
+    function use(p) { gl.useProgram(p.p); return p.u; }
+    function bind(unit, t) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t); }
 
-    /* ── Secondary image (black hole only). The shadow is not an object: it is the
-       light that never arrives, handled by the capture rule in every shader. ── */
-    var galaxy2 = null, shadowDisc = null, ringGlow = null, arcBand = null;
-    if (BH) {
-        galaxy2 = new THREE.Points(gGeo, gMat2);
-        galaxy2.renderOrder = 1;
-        gGroup.add(galaxy2);
-        // The shadow itself: a flat black disc that always faces the camera. No shading, no rim, no volume,
-        // only a perfect circle of absence; it writes depth so anything behind it is gone and the near
-        // side of the disc still crosses in front of it.
-        shadowDisc = new THREE.Mesh(new THREE.CircleGeometry(SHADOW, 96), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 1 }));
-        shadowDisc.renderOrder = -1;
-        scene.add(shadowDisc);
-        // A soft glow hugging the shadow's edge: light scattered off the hot inner disc. It faces the camera
-        // like the shadow, starts exactly at the shadow's rim (nothing glows inside it) and fades out fast.
-        var GLOW_R = SHADOW * 3.2;
-        ringGlow = new THREE.Mesh(new THREE.PlaneGeometry(GLOW_R * 2, GLOW_R * 2), new THREE.ShaderMaterial({
-            transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending,
-            uniforms: { uColor: { value: new THREE.Color('#FFC088') }, uOpacity: { value: 0 }, uR: { value: GLOW_R }, uShadow: { value: SHADOW } },
-            vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-            fragmentShader: [
-                'uniform vec3 uColor; uniform float uOpacity; uniform float uR; uniform float uShadow; varying vec2 vUv;',
-                'void main() {',
-                '  float r = length(vUv - 0.5) * 2.0 * uR;',
-                '  float e = max(r - uShadow * 1.02, 0.0);',
-                '  float g = (1.4 * exp(-(e * e) / 0.0009) + 0.45 * exp(-e / 0.18) + 0.18 * exp(-e / 0.75)) * smoothstep(uShadow * 0.99, uShadow * 1.04, r) * (1.0 - smoothstep(uR * 0.8, uR, r));',
-                '  gl_FragColor = vec4(uColor, g * uOpacity);',
-                '}'
-            ].join('\n')
-        }));
-        ringGlow.renderOrder = -0.5;
-        scene.add(ringGlow);
-        // The lensed far side of the disc: a smooth band of light arching over the shadow, with a thinner
-        // second image under it. It is drawn as one soft, streaked band rather than as grains, because grains
-        // there would race round the rim (an image near the ring swings fast when the matter barely moves).
-        // It faces the camera, turns with the disc and grows strongest when the disc is seen edge-on.
-        arcBand = new THREE.Mesh(new THREE.PlaneGeometry(GLOW_R * 2, GLOW_R * 2), new THREE.ShaderMaterial({
-            transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending,
-            uniforms: { uColor: { value: new THREE.Color('#FFD09A') }, uOpacity: { value: 0 }, uR: { value: GLOW_R }, uShadow: { value: SHADOW },
-                        uTime: { value: 0 }, uHalf: { value: 1.6 } },
-            vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-            fragmentShader: [
-                'uniform vec3 uColor; uniform float uOpacity; uniform float uR; uniform float uShadow; uniform float uTime; uniform float uHalf; varying vec2 vUv;',
-                'float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }',
-                'float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);',
-                '  return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }',
-                'void main() {',
-                '  vec2 p = (vUv - 0.5) * 2.0 * uR;',
-                '  float r = length(p) / uShadow;',
-                '  float phi = atan(p.x, p.y);',                                       // 0 straight up (toward the disc's far side), +-pi straight down
-                '  float up = abs(phi), dn = 3.14159265 - abs(phi);',
-                '  float top = smoothstep(uHalf, uHalf - 0.9, up) * smoothstep(1.015, 1.045, r) * exp(-max(r - 1.06, 0.0) / 0.26) * (0.5 + 0.5 * cos(phi * 0.9));',
-                '  float bot = smoothstep(uHalf * 0.85, uHalf * 0.85 - 0.8, dn) * smoothstep(1.015, 1.04, r) * exp(-max(r - 1.04, 0.0) / 0.06) * 0.6;',
-                // streaks run along the arc and drift with the disc's turn, slowly enough to read as one flow
-                '  float s = 0.55 + 0.45 * n(vec2(phi * 9.0 - uTime * 0.05, r * 26.0)) * (0.6 + 0.4 * n(vec2(phi * 23.0 - uTime * 0.08, r * 60.0)));',
-                '  float g = (top + bot) * s;',
-                '  vec3 col = mix(vec3(1.0, 0.97, 0.92), uColor, smoothstep(1.03, 1.25, r));',  // white-hot at the rim, warm further out
-                '  gl_FragColor = vec4(col, g * uOpacity);',
-                '}'
-            ].join('\n')
-        }));
-        arcBand.renderOrder = -0.4;
-        scene.add(arcBand);
-        var glowEl = document.querySelector('.space-glow');
-        if (glowEl) glowEl.style.display = 'none';                          // nothing may glow inside the shadow
+    var FOV = 50, TAN = Math.tan(FOV / 2 * Math.PI / 180);
+    var starData = null, dustData = null, burstData = null, grainData = null, GRAINS = 0, tables = null;
+    function scatter() {                                         // the same sky for the whole visit
+        var i, n = isMobile ? 1200 : 2600, a = new Float32Array(n * 4), s = new Float32Array(n);
+        for (i = 0; i < n; i++) {
+            var rr = 28 + Math.random() * 50, u = Math.random() * 2 - 1, th = Math.random() * Math.PI * 2, q = Math.sqrt(1 - u * u);
+            a[i * 4] = rr * q * Math.cos(th); a[i * 4 + 1] = rr * u; a[i * 4 + 2] = rr * q * Math.sin(th); a[i * 4 + 3] = 0.5 + Math.pow(Math.random(), 2.5) * 1.8; s[i] = Math.random();
+        }
+        starData = [a, s]; n = isMobile ? 240 : 560; a = new Float32Array(n * 4); s = new Float32Array(n);
+        for (i = 0; i < n; i++) {
+            var z = -(2.5 + Math.random() * 10), hh = TAN * -z * 1.2, hw = hh * 1.8;
+            a[i * 4] = (Math.random() * 2 - 1) * hw; a[i * 4 + 1] = (Math.random() * 2 - 1) * hh; a[i * 4 + 2] = z; a[i * 4 + 3] = 0.6 + Math.pow(Math.random(), 1.8) * 2.4; s[i] = Math.random();
+        }
+        dustData = [a, s]; n = isMobile ? 9000 : 22000; a = new Float32Array(n * 4); s = new Float32Array(n);
+        for (i = 0; i < n; i++) { a[i * 4] = 3 + 9 * Math.pow(Math.random(), 1.7); a[i * 4 + 1] = Math.random() * Math.PI * 2; a[i * 4 + 2] = Math.random(); a[i * 4 + 3] = Math.random(); s[i] = Math.random(); }
+        burstData = [a, s]; GRAINS = lowBudget ? 4000 : isMobile ? 14000 : 34000; n = ambient ? GRAINS : GRAINS * 3; a = new Float32Array(n * 4); s = new Float32Array(n);
+        for (i = 0; i < n; i++) {
+            // grains gather along loose spiral streams
+            var gr = 5 + 9.6 * Math.pow(Math.random(), 1.15), ga = Math.random() * Math.PI * 2;
+            a[i * 4] = gr; a[i * 4 + 1] = ga; a[i * 4 + 2] = (Math.random() + Math.random() + Math.random() - 1.5) * 0.030 * gr; a[i * 4 + 3] = 0.7 + 1.3 * Math.pow(Math.random(), 4); s[i] = Math.pow(Math.random(), 2.2);
+        }
+        grainData = [a, s];
+    }
+    function build() {
+        if (!tables) { tables = buildTables(); scatter(); }
+        var hdr = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+        var g = { hdr: hdr, chain: [], lo: null, w: 0, h: 0 };
+        g.trace = program(QUAD, TRACE); g.down = program(QUAD, DOWN); g.up = program(QUAD, UP); g.blit = program(QUAD, BLIT);
+        g.star = program(STAR_V, STAR_F); g.dust = program(DUST_V, DUST_F); g.burst = program(BURST_V, BURST_F); g.grain = program(GRAIN_V, GRAIN_F);
+        g.empty = gl.createVertexArray();
+        g.tU = tex(NQ, NX * 2, gl.RGBA32F, gl.RGBA, gl.FLOAT, tables.U, gl.NEAREST);
+        g.tP = tex(NL, 3, gl.RGBA32F, gl.RGBA, gl.FLOAT, tables.P, gl.NEAREST);
+        g.stars = points(starData[0], starData[1]); g.dusts = points(dustData[0], dustData[1]); g.bursts = points(burstData[0], burstData[1]); g.grains = points(grainData[0], grainData[1]);
+        // the gas texture
+        var max = gl.getParameter(gl.MAX_TEXTURE_SIZE), tw = Math.min(max, lowBudget || ambient ? 2048 : isMobile ? 2048 : 4096), th = Math.min(max, lowBudget || ambient ? 1024 : 2048);
+        var bake = program(QUAD, BAKE), t = target(tw, th, false);
+        if (!t.ok) throw new Error('no render target');
+        gl.bindFramebuffer(gl.FRAMEBUFFER, t.fb); gl.viewport(0, 0, tw, th); gl.disable(gl.BLEND); gl.bindVertexArray(g.empty);
+        var u = use(bake); gl.uniform2f(u.uSize, tw, th); gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(t.fb); gl.deleteProgram(bake.p);
+        g.gas = t.t; gl.bindTexture(gl.TEXTURE_2D, g.gas); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.generateMipmap(gl.TEXTURE_2D);
+        var an = gl.getExtension('EXT_texture_filter_anisotropic');
+        if (an) gl.texParameterf(gl.TEXTURE_2D, an.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(isMobile ? 4 : 8, gl.getParameter(an.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+        G = g;
     }
 
-    /* ── Star field ─────────────────────────────────────────────────── */
-    var SC = isMobile ? 900 : 2200;
-    var sPos = new Float32Array(SC * 3), sScl = new Float32Array(SC), sSeed = new Float32Array(SC);
-    for (var j = 0; j < SC; j++) {
-        var j3 = j * 3;
-        var rr = 28 + Math.random() * 50;
-        var u = Math.random() * 2 - 1, th = Math.random() * Math.PI * 2, s = Math.sqrt(1 - u * u);
-        sPos[j3] = rr * s * Math.cos(th); sPos[j3 + 1] = rr * u; sPos[j3 + 2] = rr * s * Math.sin(th);
-        sScl[j] = 0.5 + Math.pow(Math.random(), 2.5) * 1.8;
-        sSeed[j] = Math.random();
-    }
-    var sGeo = new THREE.BufferGeometry();
-    sGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
-    sGeo.setAttribute('aScale', new THREE.BufferAttribute(sScl, 1));
-    sGeo.setAttribute('aSeed', new THREE.BufferAttribute(sSeed, 1));
-    var sMat = new THREE.ShaderMaterial({
-        transparent: true, depthWrite: false, blending: THREE.NormalBlending,
-        uniforms: { uTime: { value: 0 }, uPixelRatio: { value: DPR }, uOpacity: { value: 0.85 }, uColor: { value: new THREE.Color('#D8E3F3') }, uTwinkle: { value: reduce ? 0 : 1 },
-                    uBH: { value: new THREE.Vector3(0, 0, -8) }, uRs: { value: BH ? RS : 0 }, uShadow: { value: SHADOW } },
-        vertexShader: [
-            'uniform float uPixelRatio; uniform vec3 uBH; uniform float uRs; uniform float uShadow;',
-            'attribute float aScale; attribute float aSeed; varying float vSeed; varying float vVis;',
-            'void main() {',
-            '  vec3 pv = (modelViewMatrix * vec4(position, 1.0)).xyz;',
-            // the background is lensed by the hole too, and captured inside the shadow
-            '  float Ds = length(pv); float Dl = length(uBH);',
-            '  vec3 axis = uBH / Dl; vec3 dir = pv / Ds;',
-            '  float cb = clamp(dot(dir, axis), -1.0, 1.0); float beta = acos(cb);',
-            '  float Dls = Ds - Dl;',
-            '  float tE2 = max(0.0, 2.0 * uRs * Dls / (Dl * Ds));',
-            '  float theta = 0.5 * (beta + sqrt(beta * beta + 4.0 * tE2));',
-            '  vec3 perp = dir - axis * cb; float pl = length(perp);',
-            '  vec3 pn = pl > 1e-4 ? perp / pl : normalize(cross(axis, vec3(0.0, 1.0, 0.0)));',
-            '  float sh = atan(uShadow, Dl); vVis = 1.0;',
-            '  if (Dls > 0.0 && theta < sh) vVis = 0.0;',                                              // stars behind the hole are simply gone
-            '  pv = (axis * cos(theta) + pn * sin(theta)) * Ds;',
-            '  gl_Position = projectionMatrix * vec4(pv, 1.0);',
-            '  gl_PointSize = max(0.0, aScale * 2.4 * uPixelRatio * (40.0 / -pv.z));',
-            '  vSeed = aSeed;',
-            '}'
-        ].join('\n'),
-        fragmentShader: [
-            'uniform float uTime; uniform float uOpacity; uniform vec3 uColor; uniform float uTwinkle; varying float vSeed; varying float vVis;',
-            'void main() {', SOFT_DISC, ' a *= a;',
-            '  float tw = mix(0.85, 0.55 + 0.45 * sin(uTime * (0.5 + vSeed * 1.5) + vSeed * 50.0), uTwinkle);',
-            '  gl_FragColor = vec4(uColor, a * tw * uOpacity * vVis);',
-            '}'
-        ].join('\n')
-    });
-    var stars = new THREE.Points(sGeo, sMat);
-    scene.add(stars);
-
-    /* ── Dust: near-field particles that ride with the camera ────────── */
-    var DC = isMobile ? 240 : 560;
-    var dPos = new Float32Array(DC * 3), dScl = new Float32Array(DC), dSeed = new Float32Array(DC);
-    var TAN_HALF = Math.tan(FOV / 2 * Math.PI / 180);
-    for (var k = 0; k < DC; k++) {
-        var k3 = k * 3;
-        var z = -(2.5 + Math.random() * 10);                     // in front of the camera
-        var hh = TAN_HALF * -z * 1.2, hw = hh * 1.8;
-        dPos[k3] = (Math.random() * 2 - 1) * hw; dPos[k3 + 1] = (Math.random() * 2 - 1) * hh; dPos[k3 + 2] = z;
-        dScl[k] = 0.6 + Math.pow(Math.random(), 1.8) * 2.4;
-        dSeed[k] = Math.random();
-    }
-    var dGeo = new THREE.BufferGeometry();
-    dGeo.setAttribute('position', new THREE.BufferAttribute(dPos, 3));
-    dGeo.setAttribute('aScale', new THREE.BufferAttribute(dScl, 1));
-    dGeo.setAttribute('aSeed', new THREE.BufferAttribute(dSeed, 1));
-    var dMat = new THREE.ShaderMaterial({
-        transparent: true, depthWrite: false, blending: THREE.NormalBlending,
-        uniforms: {
-            uTime: { value: 0 }, uPixelRatio: { value: DPR }, uOpacity: { value: 0.5 }, uColor: { value: new THREE.Color('#9FB8D6') },
-            uScroll: { value: 0 }, uAspect: { value: 1 }, uTanHalf: { value: TAN_HALF }, uDrift: { value: reduce ? 0 : 1 }
-        },
-        vertexShader: [
-            'uniform float uTime; uniform float uPixelRatio; uniform float uScroll; uniform float uAspect; uniform float uTanHalf; uniform float uDrift;',
-            'attribute float aScale; attribute float aSeed; varying float vA;',
-            'void main() {',
-            '  vec3 p = position;',
-            '  float near = 1.0 - clamp((-p.z - 2.5) / 10.0, 0.0, 1.0);',
-            '  float H = uTanHalf * -p.z; float W = H * uAspect;',
-            '  p.x += sin(uTime * 0.15 + aSeed * 6.283) * 0.25 * uDrift;',
-            '  p.y += cos(uTime * 0.12 + aSeed * 9.0) * 0.2 * uDrift;',
-            // parallax: uScroll is viewports scrolled; the page moves 2H per viewport, dust moves 22–60% of that
-            '  p.y += uScroll * 2.0 * H * (0.22 + 0.38 * near);',
-            '  H *= 1.2; W *= 1.2;',
-            '  p.x = mod(p.x + W, 2.0 * W) - W; p.y = mod(p.y + H, 2.0 * H) - H;',
-            '  vec4 mv = modelViewMatrix * vec4(p, 1.0);',
-            '  gl_Position = projectionMatrix * mv;',
-            '  gl_PointSize = aScale * uPixelRatio * (13.0 / -mv.z);',
-            '  vA = 0.35 + 0.65 * near;',
-            '}'
-        ].join('\n'),
-        fragmentShader: [
-            'uniform float uOpacity; uniform vec3 uColor; varying float vA;',
-            'void main() {', SOFT_DISC, ' a = pow(a, 1.8);',
-            '  gl_FragColor = vec4(uColor, a * uOpacity * vA);',
-            '}'
-        ].join('\n')
-    });
-    var dust = new THREE.Points(dGeo, dMat);
-    dust.frustumCulled = false;
-    camera.add(dust);
-
-    /* ── Theme ───────────────────────────────────────────────────────── */
+    /* ── Theme ────────────────────────────────────────────────────────── */
+    function lin(hex) { var n = parseInt(hex.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255].map(function (v) { return Math.pow(v / 255, 2.2); }); }
+    function srgb(hex) { var n = parseInt(hex.slice(1), 16); return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; }
     var THEMES = {
-        dark:        { inside: '#FFD09A', outside: '#A86E4E', star: '#D8E3F3', dust: '#9FB8D6', gOp: 1.00, sOp: 0.85, dOp: 0.66, add: true },
-        darkClaude:  { inside: '#FFAE6A', outside: '#B8532E', star: '#F0D6BE', dust: '#E8B48F', gOp: 1.00, sOp: 0.80, dOp: 0.66, add: true },
-        light:       { inside: '#2A425C', outside: '#7EA0BB', star: '#3B5775', dust: '#3B5775', gOp: 0.80, sOp: 0.22, dOp: 0.24, add: false },
-        lightClaude: { inside: '#9E4A2A', outside: '#E5A785', star: '#B85C3A', dust: '#B85C3A', gOp: 0.80, sOp: 0.22, dOp: 0.24, add: false }
+        dark:   { hot: lin('#FFD9A6'), mid: lin('#FFB56C'), cool: lin('#B8622A'), star: srgb('#D8E3F3'), dust: srgb('#9FB8D6'), k: [1, 0.85, 0.66] },
+        claude: { hot: lin('#FFD9B8'), mid: lin('#FF9A5C'), cool: lin('#B8472A'), star: srgb('#F0D6BE'), dust: srgb('#E8B48F'), k: [1, 0.80, 0.66] },
+        light:  { hot: lin('#8FA6BC'), mid: lin('#5F7E9A'), cool: lin('#3B5775'), star: srgb('#3B5775'), dust: srgb('#3B5775'), k: [0.8, 0.22, 0.24] }
     };
-    function themeKey() {
-        var l = root.classList.contains('light'), c = root.classList.contains('claude-mode');
-        return l ? (c ? 'lightClaude' : 'light') : (c ? 'darkClaude' : 'dark');
+    function theme() { var l = root.classList.contains('light'), c = root.classList.contains('claude-mode'); return THEMES[c ? 'claude' : l ? 'light' : 'dark']; }
+    var cur = JSON.parse(JSON.stringify(theme()));
+    /* ── What the controls change. LOOK0 is the look the site opens with, and what reset returns to ── */
+    var LOOK0 = { spin: 1, glow: 1, disc: 1, grain: 1, zoom: 1, bend: 1, tint: 0 }, want = {}, now_ = {}, colour = 'original', gasT = 0, elTo = null;
+    var RANGE = { spin: [0, 3], glow: [0, 2], disc: [0.75, 1.2], grain: [0, 3], zoom: [0.6, 1.5], bend: [0, 1], tint: [0, 1] };
+    for (var lk in LOOK0) want[lk] = now_[lk] = LOOK0[lk];
+    var COLOURS = {
+        ember:  { hot: lin('#FFC08A'), mid: lin('#FF6E32'), cool: lin('#9A2412') },
+        ice:    { hot: lin('#E6F2FF'), mid: lin('#86BEFF'), cool: lin('#2C5FB4') },
+        violet: { hot: lin('#F4E2FF'), mid: lin('#C08AFF'), cool: lin('#5A31B4') },
+        silver: { hot: lin('#FFFFFF'), mid: lin('#DDE2EA'), cool: lin('#727C8C') }
+    };
+    var frameTo = { x: 0, y: 0, k: 1 }, fr = { x: 0, y: 0, k: 1 };                        // room left beside an open panel
+    function stepLook(k60) {
+        var e = reduce ? 1 : 1 - Math.pow(0.8, k60), slow = reduce ? 1 : 1 - Math.pow(0.88, k60), n, busy = false;
+        for (n in want) { var d = want[n] - now_[n]; if (Math.abs(d) < 0.002) now_[n] = want[n]; else { now_[n] += d * (n === 'bend' || n === 'tint' ? slow : e); busy = true; } }
+        for (n in fr) { var g = frameTo[n] - fr[n]; if (Math.abs(g) < 0.0008) fr[n] = frameTo[n]; else { fr[n] += g * slow; busy = true; } }
+        if (elTo !== null) { drag.el += (elTo - drag.el) * slow; busy = true; if (Math.abs(elTo - drag.el) < 0.002) { drag.el = elTo; elTo = null; } }
+        if (busy) moved();
     }
-    function mk() { return { inside: new THREE.Color(), outside: new THREE.Color(), star: new THREE.Color(), dust: new THREE.Color(), gOp: 1, sOp: 0.85, dOp: 0.5 }; }
-    var cur = mk(), tgt = mk(), glowTheme = 1, glowTgt = 1, GLOW_K = 0.26, ARC_K = 1.1, arcN = new THREE.Vector3(), arcQ = new THREE.Quaternion();
-    function setTarget() {
-        var t = THEMES[themeKey()];
-        tgt.inside.set(t.inside); tgt.outside.set(t.outside); tgt.star.set(t.star); tgt.dust.set(t.dust);
-        tgt.gOp = t.gOp; tgt.sOp = t.sOp; tgt.dOp = t.dOp;
-        glowTgt = t.add ? 1 : 0;
-        var blend = t.add ? THREE.AdditiveBlending : THREE.NormalBlending;
-        if (gMat.blending !== blend) { gMat.blending = blend; gMat.needsUpdate = true; }
-    }
-    function lerpTheme(k) {
-        cur.inside.lerp(tgt.inside, k); cur.outside.lerp(tgt.outside, k); cur.star.lerp(tgt.star, k); cur.dust.lerp(tgt.dust, k);
-        cur.gOp += (tgt.gOp - cur.gOp) * k; glowTheme += (glowTgt - glowTheme) * k; cur.sOp += (tgt.sOp - cur.sOp) * k; cur.dOp += (tgt.dOp - cur.dOp) * k;
-        gMats.forEach(function (m) { m.uniforms.uInside.value.copy(cur.inside); m.uniforms.uOutside.value.copy(cur.outside); });
-        sMat.uniforms.uColor.value.copy(cur.star);
-        dMat.uniforms.uColor.value.copy(cur.dust);
-    }
-    setTarget(); lerpTheme(1);
+    function lerpTheme(k) { var t = theme(); if (COLOURS[colour] && t !== THEMES.light) t = { hot: COLOURS[colour].hot, mid: COLOURS[colour].mid, cool: COLOURS[colour].cool, star: t.star, dust: t.dust, k: t.k }; for (var n in cur) for (var i = 0; i < 3; i++) cur[n][i] += (t[n][i] - cur[n][i]) * k; }
 
     /* ── Boring mode: explode on the way out, implode on the way back ─── */
-    var explode = root.classList.contains('light') ? 1 : 0;
-    var exFrom = explode, exTo = explode, exT0 = 0, EX_DUR = 1100;
+    var explode = root.classList.contains('light') ? 1 : 0, exFrom = explode, exTo = explode, exT0 = 0, EX_DUR = 1100;
+    function exploded() { window.dispatchEvent(new CustomEvent('space:exploded')); }
     function startExplode(to) {
-        if (reduce) { explode = exFrom = exTo = to; if (to === 1) window.dispatchEvent(new CustomEvent('space:exploded')); dirty = true; start(); return; }
+        if (reduce) { explode = exFrom = exTo = to; if (to === 1) exploded(); dirty = true; start(); return; }
         exFrom = explode; exTo = to; exT0 = performance.now(); start();
     }
     function stepExplode(now) {
         if (explode === exTo) return;
-        var k = Math.min(1, (now - exT0) / EX_DUR);
-        var e = exTo === 1 ? k * k * k : 1 - Math.pow(1 - k, 3);
+        var k = Math.min(1, (now - exT0) / EX_DUR), e = exTo === 1 ? k * k * k : 1 - Math.pow(1 - k, 3);
         explode = exFrom + (exTo - exFrom) * e;
-        if (k >= 1) { explode = exTo; if (exTo === 1) window.dispatchEvent(new CustomEvent('space:exploded')); }
+        if (k >= 1) { explode = exTo; if (exTo === 1) exploded(); }
     }
     window.addEventListener('space:explode', function () { startExplode(1); });
     window.addEventListener('space:implode', function () { startExplode(0); });
 
-    /* ── Scroll, pointer, drag ──────────────────────────────────────── */
-    var scrollP = 0, dirty = true;
-    var drag = { on: false, x: 0, y: 0, vx: 0, vy: 0, rx: FORM === 'blackhole' ? -0.22 : 0, ry: FORM === 'blackhole' ? 2.8 : 0 };   // opening pose: a little above the disc, turned so the infall stream's far end drifts past the lens
-    var mx = 0, my = 0, tiltX = 0, tiltY = 0;                   // cursor-driven tilt of the whole galaxy
-    var SCROLL = BH ? { yaw: -1.1, tilt: 0.0 } : { yaw: 1.1, tilt: 0.0 };  // from the opening pose, this turn keeps the disc open from above and sweeps the stream across
-    var CAM_K = BH ? 0.88 : 1, CAM_SET = null;                         // opening camera distance: close enough that the outer disc sweeps past the lens   // how the view moves as the hero scrolls away
-    if (!reduce && window.matchMedia('(hover: hover)').matches) {
-        window.addEventListener('mousemove', function (e) {
-            mx = (e.clientX / window.innerWidth - 0.5) * 2;
-            my = (e.clientY / window.innerHeight - 0.5) * 2;
-        }, { passive: true });
+    /* ── Scroll, pointer, drag ────────────────────────────────────────── */
+    var HALF = Math.PI / 2, EL0 = 0.085, ROLL = -0.13;           // the opening view: about 5 degrees above the disc, leaning a little
+    var scrollP = 0, dirty = true, movedAt = -1e9;
+    var drag = { on: false, x: 0, y: 0, vx: 0, vy: 0, el: EL0, az: 0.6, far: 0, free: false };
+    var mx = 0, my = 0, leanE = 0, leanA = 0;
+    function moved() { movedAt = performance.now(); }
+    if (!reduce && mq('(hover: hover)')) {
+        window.addEventListener('mousemove', function (e) { mx = (e.clientX / window.innerWidth - 0.5) * 2; my = (e.clientY / window.innerHeight - 0.5) * 2; }, { passive: true });
         document.addEventListener('mouseleave', function () { mx = 0; my = 0; });
         window.addEventListener('blur', function () { mx = 0; my = 0; });
     }
-
     function readScroll() {
         var p = ambient ? 0.5 + window.scrollY / (window.innerHeight * 1.8) : window.scrollY / (window.innerHeight * 1.4);
         if (reduce) p = ambient ? 0.5 : (window.scrollY > window.innerHeight * 0.6 ? 1.6 : 0);
-        if (ambient) p = Math.min(p, 1.4);                      // it climbs out of the way of the page but never leaves
-        p = Math.min(12, Math.max(0, p));
-        if (p !== scrollP) { scrollP = p; dirty = true; }
+        if (ambient) p = Math.min(p, 1.4);
+        p = clamp(p, 0, 12);
+        if (p !== scrollP) { scrollP = p; dirty = true; moved(); }
     }
     window.addEventListener('scroll', readScroll, { passive: true });
-
     var pin = document.querySelector('.hero-pin');
     if (pin && !reduce) {
         pin.classList.add('grab');
         pin.addEventListener('pointerdown', function (e) {
             if (e.button !== undefined && e.button !== 0) return;
-            drag.on = true; drag.x = e.clientX; drag.y = e.clientY; drag.vx = 0; drag.vy = 0;
+            elTo = null; drag.on = true; drag.x = e.clientX; drag.y = e.clientY; drag.vx = drag.vy = 0; drag.far = 0;
+            drag.free = !(e.pointerType === 'touch' || e.pointerType === 'pen');
             pin.classList.add('grabbing');
             try { pin.setPointerCapture(e.pointerId); } catch (err) {}
             e.preventDefault();
@@ -606,153 +536,170 @@
             if (!drag.on) return;
             var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
             drag.x = e.clientX; drag.y = e.clientY;
-            var touch = e.pointerType === 'touch' || e.pointerType === 'pen';   // a vertical swipe on a touch screen is a scroll: it never tilts the disc
-            drag.vy = dx * 0.006; drag.vx = touch ? 0 : dy * 0.0035;
-            drag.ry += drag.vy; drag.rx = clamp(drag.rx + drag.vx, -0.75, 0.75);
+            // on a touch screen a swipe up or down scrolls the page. A drag that sets off sideways belongs to the
+            // hole, and from then on it turns it in every direction
+            if (!drag.free) { drag.far += Math.abs(dx); if (drag.far > 14) drag.free = true; dy = 0; }
+            drag.vx = dx * 0.006; drag.vy = dy * 0.0065;
+            drag.az += drag.vx; drag.el = clamp(drag.el + drag.vy, -HALF, HALF); moved();
         });
-        function endDrag() { drag.on = false; pin.classList.remove('grabbing'); }
-        pin.addEventListener('pointerup', endDrag);
-        pin.addEventListener('pointercancel', endDrag);
+        var endDrag = function () { drag.on = false; pin.classList.remove('grabbing'); };
+        pin.addEventListener('pointerup', endDrag); pin.addEventListener('pointercancel', endDrag);
     }
 
-    var bhView = new THREE.Vector3();
-    function syncMats() {
-        camera.updateMatrixWorld();
-        camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
-        bhView.set(0, 0, 0).applyMatrix4(camera.matrixWorldInverse);
-        sMat.uniforms.uBH.value.copy(bhView);
-        sMat.uniforms.uRs.value = RS * (1 - explode);                 // the hole's pull dies with the explosion
-        for (var i = 0; i < gMats.length; i++) {
-            var u = gMats[i].uniforms;
-            u.uBH.value.copy(bhView);
-            u.uRs.value = RS * LENS_K * (1 - explode);   // the disc is bent harder than the stars: the far side arches well over and under the shadow
-            u.uTime.value = gMat.uniforms.uTime.value;
-            u.uOpacity.value = gMat.uniforms.uOpacity.value;
-            u.uExplode.value = gMat.uniforms.uExplode.value;
-        }
-    }
-
-    var lastT = 0;
+    /* ── Where everything is this frame ───────────────────────────────── */
+    var W = 1, H = 1, DPR = 1, CAM_K = 0.92, CAM_SET = null, SHADOW = 1.3, lastT = 0, V = {};
     function place(t) {
-        var dt = Math.min(Math.max(t - lastT, 0), 0.1); lastT = t;
-        var k60 = dt * 60;                                       // frames' worth of time at 60 fps
-        var p = scrollP;
-        var pe = p < 1 ? p * p * (3 - 2 * p) : p;
-        var zoom = Math.min(pe, 1.6);
-        var after = Math.max(0, p - 1.6);                       // how far past the intro we are
-        var hoverK = drag.on ? 0 : Math.max(0, 1 - after);      // full in the hero, gone once past the intro
-        var ease = 1 - Math.pow(1 - 0.045, k60);
-        tiltX += (-my * (my > 0 ? 0.06 : 0.2) * hoverK - tiltX) * ease;   // mouse up = look more from above; mouse down never dips below the disc
-        tiltY += (mx * 0.38 * hoverK - tiltY) * ease;
-        if (!drag.on) { drag.ry += drag.vy * k60; drag.rx = clamp(drag.rx + drag.vx * k60, -0.75, 0.75); drag.vy *= Math.pow(0.94, k60); drag.vx *= Math.pow(0.9, k60); }
+        var dt = Math.min(Math.max(t - lastT, 0), 0.1), k60 = dt * 60; lastT = t;
+        stepLook(k60); gasT += dt * now_.spin;
+        var p = scrollP, pe = p < 1 ? p * p * (3 - 2 * p) : p, zoom = Math.min(pe, 1.6), after = Math.max(0, p - 1.6);
+        var hover = drag.on ? 0 : Math.max(0, 1 - after), ease = 1 - Math.pow(1 - 0.045, k60);
+        leanE += (-my * (my > 0 ? 0.045 : 0.16) * hover - leanE) * ease; leanA += (mx * 0.38 * hover - leanA) * ease;
+        if (!drag.on) { drag.az += drag.vx * k60; drag.el = clamp(drag.el + drag.vy * k60, -HALF, HALF); drag.vx *= Math.pow(0.94, k60); drag.vy *= Math.pow(0.9, k60); if (Math.abs(drag.vx) + Math.abs(drag.vy) > 0.0006) moved(); }
+        var cy = 1.0 * CAM_K + zoom * 2.6, cz = 7.6 * CAM_K + zoom * 5.6, ty = -(zoom + after * 0.9) * 1.15;
+        var fl = Math.hypot(ty - cy, cz), fy = (ty - cy) / fl, fz = -cz / fl;                  // look direction (0, fy, fz)
+        var hy = -(cy * -fz + cz * fy), hz = -(cy * fy + cz * fz);                             // the hole, up and ahead of the camera
+        var dist = Math.hypot(cy, cz), sh = Math.asin(SHADOW / dist), foc = H / 2 / TAN;
+        V.cy = cy; V.cz = cz; V.fy = fy; V.fz = fz; V.sh = sh; V.t = t;
+        V.cx = W / 2 + fr.x * DPR; V.sy = H / 2 + hy / hz * foc + fr.y * DPR; V.px = Math.tan(sh) * foc * (1 - 0.5 * explode) * now_.zoom * fr.k;
+        V.k = Math.tan(Math.asin(B_C * Math.sqrt(1 - 1 / CAM_D) / CAM_D)) / V.px;               // slope of the light per pixel
+        V.el = clamp(drag.el + (leanE + Math.min(zoom, 1.2) * 0.13) * Math.cos(drag.el), -HALF, HALF); V.az = drag.az + leanA + zoom * 0.9;
+        var fade = p < 0.85 ? 1 : Math.max(0, 1 - (p - 0.85) / 1.05);
+        if (ambient) fade *= 0.85 - 0.35 * clamp((p - 0.5) / 0.5, 0, 1);
+        V.fade = explode < 1 && fade > 0.002 ? fade : 0;
+        V.dust = cur.k[2] * (1 - explode) * clamp((p - 0.75) / 0.6, 0, 1); V.star = cur.k[1] * (1 - explode); V.vps = window.scrollY / window.innerHeight;
+    }
 
-        // Camera: opens a little further out (cleaner start), pulls back through the hero,
-        // then keeps looking lower so the galaxy drifts up and out while the stars and dust remain.
-        camera.position.set(0, (FORM === 'blackhole' ? 1.0 : 3.5) * CAM_K + zoom * 2.6, 7.6 * CAM_K + zoom * 5.6);   // ~20° above the disc; CAM_K brings the opening in
-        camera.lookAt(0, -(zoom + after * 0.9) * 1.15, 0);
-        gGroup.rotation.y = (BH ? 0.0 : t * 0.018) + zoom * SCROLL.yaw + drag.ry + tiltY;   // the black hole keeps its pose; only the disc spins
-        gGroup.rotation.x = clamp(drag.rx + tiltX + zoom * SCROLL.tilt, -0.9, 0.9);
-        gGroup.updateMatrixWorld();
-
-        var fade = p < 0.85 ? 1 : Math.max(0, 1 - (p - 0.85) / 1.05);          // fully gone by p ≈ 1.9, before the morph section
-        if (ambient) fade *= 0.85 - 0.35 * clamp((p - 0.5) / 0.5, 0, 1);      // a background: quieter still once the page scrolls over it
-        galaxy.visible = fade > 0.002 && explode < 1;
-        gMat.uniforms.uOpacity.value = cur.gOp * fade;
-        if (BH) { galaxy2.visible = galaxy.visible; shadowDisc.visible = galaxy.visible && explode < 0.999; shadowDisc.material.opacity = fade * (1 - explode); shadowDisc.scale.setScalar(Math.max(0.001, 1 - explode)); shadowDisc.lookAt(camera.position);
-            ringGlow.visible = shadowDisc.visible; ringGlow.scale.setScalar(Math.max(0.001, 1 - explode)); ringGlow.lookAt(camera.position);
-            ringGlow.material.uniforms.uOpacity.value = GLOW_K * fade * (1 - explode) * glowTheme; ringGlow.material.uniforms.uColor.value.copy(cur.inside);
-            arcBand.visible = ringGlow.visible; arcBand.scale.setScalar(Math.max(0.001, 1 - explode)); arcBand.lookAt(camera.position);
-            arcN.set(0, 1, 0).applyQuaternion(gGroup.quaternion);                 // the disc's axis, as this band sees it
-            arcQ.copy(arcBand.quaternion).invert(); arcN.applyQuaternion(arcQ);
-            arcBand.rotateZ(Math.atan2(-arcN.x, arcN.y));
-            var edgeOn = 1 - Math.min(1, Math.abs(arcN.z) / Math.max(1e-3, Math.hypot(arcN.x, arcN.y, arcN.z)));
-            var au = arcBand.material.uniforms;
-            au.uOpacity.value = ARC_K * fade * (1 - explode) * glowTheme * clamp((edgeOn - 0.15) / 0.6, 0, 1);
-            au.uHalf.value = 1.35 + 1.2 * (1 - edgeOn);
-            au.uTime.value = gMat.uniforms.uTime.value; au.uColor.value.copy(cur.inside); }
-        gMat.uniforms.uExplode.value = explode;
-        sMat.uniforms.uOpacity.value = cur.sOp * (1 - explode);
-        var dustIn = Math.max(0, Math.min(1, (p - 0.75) / 0.6));   // dust only once the galaxy has receded
-        dMat.uniforms.uOpacity.value = cur.dOp * (1 - explode) * dustIn;
-
-        var vps = window.scrollY / window.innerHeight;         // viewports scrolled
-        stars.position.y = -vps * 2.2;
-        stars.rotation.y = t * 0.003;
-        dMat.uniforms.uScroll.value = vps;
-
-        gMat.uniforms.uTime.value = t;
-        sMat.uniforms.uTime.value = t;
-        dMat.uniforms.uTime.value = t;
-        syncMats();
+    /* ── Drawing ──────────────────────────────────────────────────────── */
+    function trace(w, h, s, mode) {                              // s: this target's pixels per canvas pixel
+        var u = use(G.trace);
+        bind(0, G.tU); bind(1, G.tP); bind(2, G.gas); bind(3, mode === 1 ? G.tP : G.chain[1].t);
+        gl.uniform1i(u.tU, 0); gl.uniform1i(u.tP, 1); gl.uniform1i(u.tGas, 2); gl.uniform1i(u.tBloom, 3);
+        gl.uniform2f(u.uRes, w, h); gl.uniform2f(u.uCen, V.cx * s, V.sy * s); gl.uniform1f(u.uPx, V.px * s); gl.uniform1f(u.uK, V.k / s);
+        gl.uniform4f(u.uView, Math.sin(V.el), Math.cos(V.el), Math.cos(ROLL), Math.sin(ROLL));
+        gl.uniform1f(u.uAz, V.az); gl.uniform1f(u.uT, gasT + 400); gl.uniform1f(u.uBend, now_.bend); gl.uniform1f(u.uTint, now_.tint); gl.uniform1f(u.uOut, now_.disc); gl.uniform1f(u.uFade, V.fade); gl.uniform1f(u.uExplode, explode);
+        gl.uniform1f(u.uGain, 1.5 * cur.k[0]); gl.uniform1f(u.uBloomK, (G.hdr ? 0.24 : 0.42) * now_.glow);
+        gl.uniform3fv(u.uHot, cur.hot); gl.uniform3fv(u.uMid, cur.mid); gl.uniform3fv(u.uCool, cur.cool);
+        gl.uniform1i(u.uMode, mode); gl.uniform1i(u.uN, mode === 1 || lowBudget ? 3 : isMobile ? 4 : 5);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    function view(u) {                                           // what the point sprites need to land on the traced picture
+        gl.uniform4f(u.uView, Math.sin(V.el), Math.cos(V.el), Math.cos(ROLL), Math.sin(ROLL)); gl.uniform2f(u.uRes, W, H); gl.uniform2f(u.uCen, V.cx, V.sy);
+        gl.uniform1f(u.uK, V.k); gl.uniform1f(u.uAz, V.az); gl.uniform1f(u.uPR, DPR);
+    }
+    function sizeTargets() {
+        if (G.w === W && G.h === H) return;
+        G.w = W; G.h = H; G.chain.forEach(drop); G.chain = []; drop(G.lo); G.lo = null;
+        for (var i = 0, s = 4; i < 6; i++, s *= 2) G.chain.push(target(Math.max(2, Math.round(W / s)), Math.max(2, Math.round(H / s)), G.hdr));
+        if (!G.chain[0].ok && G.hdr) { G.hdr = false; G.w = 0; sizeTargets(); }
+    }
+    function draw(scale) {
+        sizeTargets();
+        gl.disable(gl.BLEND); gl.bindVertexArray(G.empty);
+        var i, u, c = G.chain, hole = V.fade > 0;
+        if (hole) {                                              // the glow: a small copy, spread out in widening steps
+            gl.bindFramebuffer(gl.FRAMEBUFFER, c[0].fb); gl.viewport(0, 0, c[0].w, c[0].h); trace(c[0].w, c[0].h, c[0].w / W, 1);
+            u = use(G.down); gl.uniform1i(u.t, 0);
+            for (i = 1; i < c.length; i++) { gl.bindFramebuffer(gl.FRAMEBUFFER, c[i].fb); gl.viewport(0, 0, c[i].w, c[i].h); bind(0, c[i - 1].t); gl.uniform2f(u.uTo, c[i].w, c[i].h); gl.uniform1f(u.uFirst, i === 1 ? 1 : 0); gl.drawArrays(gl.TRIANGLES, 0, 3); }
+            u = use(G.up); gl.uniform1i(u.t, 0); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+            for (i = c.length - 2; i > 0; i--) { gl.bindFramebuffer(gl.FRAMEBUFFER, c[i].fb); gl.viewport(0, 0, c[i].w, c[i].h); bind(0, c[i + 1].t); gl.uniform2f(u.uTo, c[i].w, c[i].h); gl.uniform1f(u.uW, 0.72); gl.drawArrays(gl.TRIANGLES, 0, 3); }
+            gl.disable(gl.BLEND);
+        }
+        var lo = hole && scale < 0.995;
+        if (lo) {
+            var lw = Math.round(W * scale), lh = Math.round(H * scale);
+            if (!G.lo || G.lo.w !== lw || G.lo.h !== lh) { drop(G.lo); G.lo = target(lw, lh, false); }
+            gl.bindFramebuffer(gl.FRAMEBUFFER, G.lo.fb); gl.viewport(0, 0, lw, lh); trace(lw, lh, lw / W, 0);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        if (V.star > 0.002) {
+            u = use(G.star); gl.bindVertexArray(G.stars.v);
+            gl.uniform4f(u.uCam, V.cy, V.cz, 0, -V.vps * 2.2); gl.uniform4f(u.uProj, H / W / TAN, 1 / TAN, V.fy, V.fz); gl.uniform2f(u.uSpin, Math.cos(V.t * 0.003), Math.sin(V.t * 0.003));
+            gl.uniform1f(u.uPR, DPR); gl.uniform1f(u.uSh, V.sh); gl.uniform1f(u.uPull, (1 - explode) * now_.bend); gl.uniform1f(u.uT, V.t); gl.uniform1f(u.uOp, V.star); gl.uniform1f(u.uTw, reduce ? 0 : 1); gl.uniform3fv(u.uCol, cur.star);
+            gl.drawArrays(gl.POINTS, 0, G.stars.n);
+        }
+        gl.bindVertexArray(G.empty);
+        if (lo) { u = use(G.blit); bind(0, G.lo.t); gl.uniform1i(u.t, 0); gl.uniform2f(u.uTo, W, H); gl.uniform2f(u.uFrom, G.lo.w, G.lo.h); gl.drawArrays(gl.TRIANGLES, 0, 3); }
+        else if (hole) trace(W, H, 1, 0);
+        if (hole) {
+            u = use(G.grain); gl.bindVertexArray(G.grains.v); bind(0, G.tU); bind(1, G.tP); gl.uniform1i(u.tU, 0); gl.uniform1i(u.tP, 1);
+            view(u); gl.uniform1f(u.uT, gasT + 400); gl.uniform1f(u.uBend, now_.bend); gl.uniform1f(u.uTint, now_.tint); gl.uniform1f(u.uOut, now_.disc); gl.uniform1f(u.uBoost, 1 + 0.3 * Math.max(0, now_.grain - 1)); gl.uniform1f(u.uOp, (0.85 + 0.45 * Math.max(0, now_.grain - 1)) * V.fade * (1 - explode) * (1 - explode)); gl.uniform3fv(u.uMid, cur.mid); gl.uniform3fv(u.uCool, cur.cool); gl.drawArrays(gl.POINTS, 0, Math.min(G.grains.n, Math.round(GRAINS * now_.grain)));
+        }
+        if (explode > 0 && explode < 1 && V.fade > 0) {
+            u = use(G.burst); gl.bindVertexArray(G.bursts.v); view(u); gl.uniform1f(u.uE, explode); gl.uniform3fv(u.uHot, cur.hot); gl.uniform3fv(u.uMid, cur.mid); gl.drawArrays(gl.POINTS, 0, G.bursts.n);
+        }
+        if (V.dust > 0.002) {
+            u = use(G.dust); gl.bindVertexArray(G.dusts.v); gl.uniform2f(u.uProj, H / W / TAN, 1 / TAN); gl.uniform1f(u.uT, V.t); gl.uniform1f(u.uPR, DPR); gl.uniform1f(u.uScroll, V.vps); gl.uniform1f(u.uDrift, reduce ? 0 : 1);
+            gl.uniform1f(u.uOp, V.dust); gl.uniform3fv(u.uCol, cur.dust); gl.drawArrays(gl.POINTS, 0, G.dusts.n);
+        }
+        gl.bindVertexArray(null);
     }
 
     function resize() {
-        var w = window.innerWidth, h = window.innerHeight;
-        renderer.setSize(w, h, false);
-        camera.aspect = w / h;
-        camera.updateProjectionMatrix();
-        // wide screens get the close view; on tall ones the hole would fill the width, so the camera
-        // backs off until the shadow spans about 58% of the screen's width
-        if (BH && CAM_SET === null) CAM_K = Math.max(0.88, 0.595 / camera.aspect);
-        dMat.uniforms.uAspect.value = camera.aspect;
+        var w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight), want = window.devicePixelRatio || 1, cap = parseFloat(canvas.dataset.dpr);
+        if (cap) want = Math.min(want, cap); else if (ambient) want = Math.min(want, 2);
+        DPR = Math.min(want, Math.sqrt(MAX_PIXELS / (w * h)));    // every real pixel of the screen, up to 4K
+        W = Math.round(w * DPR); H = Math.round(h * DPR);
+        if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+        if (CAM_SET === null) CAM_K = Math.max(0.92, 0.595 / (w / h));
         dirty = true;
     }
-    window.addEventListener('resize', resize);
-    resize();
-    readScroll();
+    window.addEventListener('resize', function () { resize(); moved(); start(); });
 
-    /* ── Render ──────────────────────────────────────────────────────── */
-    var visible = !document.hidden, raf = null, live = false;
-    var clock = new THREE.Clock();
-    function markLive() { if (!live) { live = true; root.classList.add('space-live'); } }
-
-    // Sharpness guard: if frames stay slow at full screen sharpness, step down (3 → 2 → 1.5) and never back up.
-    var perf = { last: 0, ema: 16, n: 0 };
-    function guard(now) {
-        if (perf.last) { perf.ema += (Math.min(200, now - perf.last) - perf.ema) * 0.05; perf.n++; }
-        perf.last = now;
-        if (perf.n < 90 || perf.ema < 24 || DPR <= 1.5) return;
-        perf.n = 0;
-        DPR = DPR > 2 ? 2 : 1.5;
-        renderer.setPixelRatio(DPR);
-        renderer.setSize(window.innerWidth, window.innerHeight, false);
-        gMats.forEach(function (m) { m.uniforms.uPixelRatio.value = DPR; });
-        sMat.uniforms.uPixelRatio.value = DPR; dMat.uniforms.uPixelRatio.value = DPR;
+    /* ── The loop, and what gives when a device can't keep up ─────────── */
+    var STEPS = [1, 0.85, 0.72, 0.6, 0.5], Q = { move: 0, rest: 0, ema: 16, n: 0, last: 0, moving: false };
+    function tune(now) {
+        var moving = now - movedAt < 180 || drag.on && now - movedAt < 400 || explode !== exTo;
+        if (moving !== Q.moving) { Q.moving = moving; Q.n = 0; Q.ema = moving ? 16 : 24; }
+        if (Q.last && now - Q.last < 400 && V.fade > 0) { Q.ema += (now - Q.last - Q.ema) * 0.12; Q.n++; }
+        Q.last = now;
+        if (moving && Q.n > 8 && Q.ema > 23 && Q.move < STEPS.length - 1) { Q.move++; Q.n = 0; Q.ema = 16; }
+        // at rest the picture keeps every pixel down to about 20 frames a second; the gas moves slowly enough for that
+        if (!moving && Q.n > 40 && Q.ema > 52 && Q.rest < 2) { Q.rest++; Q.n = 0; Q.ema = 24; }
+        return STEPS[moving ? Math.max(Q.move, Q.rest) : Q.rest];
     }
-
-    var lastFrameT = 0;
+    var visible = !document.hidden, raf = null, live = false, t0 = performance.now(), lastFrame = 0, lastDraw = 0;
+    function markLive() { if (!live) { live = true; root.classList.add('space-live'); } }
     function frame() {
         raf = null;
-        if (!visible) return;
-        var t = clock.getElapsedTime();
-        var fdt = Math.min(Math.max(t - lastFrameT, 0), 0.1); lastFrameT = t;
-        stepExplode(performance.now());
-        lerpTheme(1 - Math.pow(0.94, fdt * 60));
-        place(t);
-        renderer.render(scene, camera);
-        markLive();
-        guard(performance.now());
-        if (explode >= 1 && root.classList.contains('light')) { perf.last = 0; return; }   // boring mode: nothing to draw, stop the loop
+        if (!visible || dead || !G) return;
         raf = requestAnimationFrame(frame);
+        var now = performance.now();
+        if (now - lastDraw < 11) return;                          // 60 frames a second is plenty, also on a 120 Hz screen
+        lastDraw = now;
+        var t = (now - t0) / 1000, dt = Math.min(Math.max(t - lastFrame, 0), 0.1); lastFrame = t;
+        stepExplode(now); lerpTheme(1 - Math.pow(0.9, dt * 60)); place(t); draw(tune(now)); markLive();
+        if (explode >= 1 && root.classList.contains('light')) { cancelAnimationFrame(raf); raf = null; Q.last = 0; }        // boring mode: nothing to draw
     }
-    function renderStatic() {
-        lerpTheme(1);
-        place(0);
-        renderer.render(scene, camera);
-        markLive();
-        dirty = false;
-    }
-    function start() { if (reduce) { if (dirty) renderStatic(); return; } if (!raf) raf = requestAnimationFrame(frame); }
+    function renderStill() { lerpTheme(1); lastT = 0; place(0); draw(1); markLive(); dirty = false; }
+    function start() { if (dead || !G) return; if (reduce) { if (dirty) renderStill(); return; } if (!raf) raf = requestAnimationFrame(frame); }
 
-    document.addEventListener('visibilitychange', function () { visible = !document.hidden; perf.last = 0; start(); });
-    new MutationObserver(function () { setTarget(); dirty = true; start(); }).observe(root, { attributes: true, attributeFilter: ['class'] });
-    if (reduce) {
-        window.addEventListener('scroll', function () { if (dirty) renderStatic(); }, { passive: true });
-        window.addEventListener('resize', function () { renderStatic(); });
-    }
-    window.__space = { rotationY: function () { return gGroup.rotation.y; }, explode: function () { return explode; }, form: FORM,
-        pose: function (rx, ry, rz) { drag.rx = rx; drag.ry = ry; drag.vx = 0; drag.vy = 0; if (rz !== undefined) gGroup.rotation.z = rz; },
-        scroll: function (yaw, tilt) { SCROLL.yaw = yaw; SCROLL.tilt = tilt; },
-        cam: function (k) { CAM_SET = k; CAM_K = k; dirty = true; } };
-    start();
+    canvas.addEventListener('webglcontextlost', function (e) { e.preventDefault(); G = null; });
+    canvas.addEventListener('webglcontextrestored', function () { try { build(); dirty = true; start(); } catch (e) { fallBack(e.message); } });
+    document.addEventListener('visibilitychange', function () { visible = !document.hidden; Q.last = 0; start(); });
+    new MutationObserver(function () { dirty = true; start(); }).observe(root, { attributes: true, attributeFilter: ['class'] });
+    if (reduce) window.addEventListener('scroll', start, { passive: true });
+
+    try { build(); } catch (e) { fallBack(e.message); return; }
+    if (G) { var glow = document.querySelector('.space-glow'); if (glow) glow.style.display = 'none'; }
+    window.__space = {
+        form: 'blackhole', rotationY: function () { return V.az || 0; }, explode: function () { return explode; },
+        pose: function (el, az) { elTo = null; drag.el = clamp(el, -HALF, HALF); if (az !== undefined) drag.az = az; drag.vx = drag.vy = 0; moved(); dirty = true; start(); },
+        // the controls: look() reads, look({ glow: 1.4 }) sets, reset() goes back to the opening look
+        look: function (o) {
+            if (o) { for (var n in o) if (n === 'colour') colour = COLOURS[o[n]] ? o[n] : 'original'; else if (RANGE[n] && isFinite(o[n])) want[n] = clamp(+o[n], RANGE[n][0], RANGE[n][1]); moved(); dirty = true; start(); }
+            var r = { colour: colour, angle: elTo === null ? drag.el : elTo }; for (var m in want) r[m] = want[m]; return r;
+        },
+        ranges: RANGE,
+        reset: function () { colour = 'original'; for (var n in LOOK0) want[n] = LOOK0[n]; elTo = EL0; drag.vx = drag.vy = 0; moved(); dirty = true; start(); },
+        // room(l, t, r, b): CSS pixels taken up at each side, so the hole moves into what is left; room() gives it all back
+        room: function (l, t, r, b) {
+            var w = window.innerWidth, h = window.innerHeight, on = arguments.length > 0, fw = w - (l || 0) - (r || 0), fh = h - (t || 0) - (b || 0), d = Math.tan(Math.asin(SHADOW / (Math.hypot(1, 7.6) * CAM_K))) * h / 2 / TAN * 3.75;
+            frameTo.x = on ? ((l || 0) - (r || 0)) / 2 : 0; frameTo.y = on ? ((b || 0) - (t || 0)) / 2 : 0; frameTo.k = on ? Math.min(1, 0.94 * fw / d, 0.94 * fh / d) : 1;
+            moved(); dirty = true; start();
+        },
+        elevation: function () { return V.el; }, cam: function (k) { CAM_SET = k; CAM_K = k; dirty = true; },
+        quality: function () { var s = STEPS[Q.moving ? Math.max(Q.move, Q.rest) : Q.rest]; return { width: Math.round(W * s), height: Math.round(H * s), scale: s, moving: Q.moving, ms: Q.ema }; }
+    };
+    resize(); readScroll(); movedAt = -1e9; start();
 })();
