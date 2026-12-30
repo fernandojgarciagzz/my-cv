@@ -448,6 +448,7 @@
 
         /* Dashboards */
         .dashboard-card { display: flex; align-items: center; gap: 1.5rem; text-decoration: none; color: inherit; }
+        .dashboard-card + .dashboard-card { margin-top: 1rem; }
         .dashboard-card-content { flex: 1; min-width: 0; }
         .dashboard-card p { max-width: 34rem; }
         .dashboard-tags { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.85rem; }
@@ -1111,6 +1112,14 @@
             <div class="chapter-body">
                 <h2 class="h2 reveal">Dashboards</h2>
                 <p class="section-desc reveal">Live data projects I've built.</p>
+                <a href="world-by-its-light/" target="_blank" rel="noopener" class="card dashboard-card reveal">
+                    <div class="dashboard-card-content">
+                        <h3>The world by its light</h3>
+                        <p>How 8.28 billion of us live, told as a scroll story inspired by Factfulness. Each light on the globe is 250,000 people, drawn from World Bank and UN data.</p>
+                        <div class="dashboard-tags"><span class="dashboard-tag">Three.js</span><span class="dashboard-tag">Data storytelling</span><span class="dashboard-tag">English and Spanish</span></div>
+                    </div>
+                    <span class="dashboard-card-arrow" aria-hidden="true">↗</span>
+                </a>
                 <a href="https://fernandojgarciagzz.github.io/ai-race-dashboard/" target="_blank" rel="noopener" class="card dashboard-card reveal">
                     <div class="dashboard-card-content">
                         <h3>The AI Race</h3>
