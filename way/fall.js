@@ -5,9 +5,10 @@
  * u'' = -u + 3/2 u^2 (u = 1/r, horizon at r = 1) holds on both sides of the horizon, so the same code carries the
  * eye outside, through, and down to the centre. The eye starts at rest and ends in free fall, so the bending
  * forward of the sky and the shift of the colours come in as they would.
- * Past the horizon the same equations go on while the sky outside is squeezed into a ring that sweeps out past the eye.
- * In the dark ahead opens what no real black hole is known to have: a wormhole, drawn as its own equations say. Two things
- * are out of proportion and no more: starlight leaves trails, as in a long exposure, and the trails are swept round. */
+ * Past the horizon nothing new is made up: the same equations go on. What is ahead stays black, and the whole sky
+ * outside is squeezed into one bright ring at eye level, which thins to a line as r goes to 0. Two things are drawn
+ * out of proportion and no more: starlight leaves trails, as in a long exposure, and the trails are swept round, as
+ * a hole that spins would do. real() is that view, and pose() runs into it after the horizon without a cut. */
 window.Fall = function (r, opt) {
   const L = opt.lite, HEAD = 'precision highp float; precision highp int; precision highp sampler2D;\n', G3 = THREE.GLSL3, VS = 'void main(){ gl_Position=vec4(position.xy,0.,1.); }';
   const cam = new THREE.Camera(), quad = m => { const q = new THREE.Mesh(new THREE.PlaneBufferGeometry(2, 2), m), s = new THREE.Scene(); q.frustumCulled = false; s.add(q); return s; };
@@ -44,7 +45,7 @@ void main() {
     o = clamp(vec4(strands, clouds, micro, wisps), 0.0, 1.0);
 }` });
   const old = r.getRenderTarget(); r.setRenderTarget(gas); r.render(quad(bake), cam); r.setRenderTarget(old); bake.dispose();
-  const SB = L ? 768 : 2048, sky6 = new THREE.WebGLCubeRenderTarget(SB, { minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: true, depthBuffer: false });
+  const SB = L ? 512 : 1024, sky6 = new THREE.WebGLCubeRenderTarget(SB, { minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: true, depthBuffer: false });
   { // The galaxy of the sky inside, seen edge on: its bulge, its dust lanes. Painted once on the six sides of a cube. a: how crowded with stars
     const m6 = new THREE.ShaderMaterial({ glslVersion: G3, depthTest: false, depthWrite: false, uniforms: { uF: { value: 0 }, uS: { value: SB } }, vertexShader: VS, fragmentShader: HEAD + `uniform int uF; uniform float uS; out vec4 o;
 float h1(vec3 p){ p=fract(p*vec3(.1031,.1030,.0973)); p+=dot(p,p.yxz+33.33); return fract((p.x+p.y)*p.z); }
@@ -60,7 +61,7 @@ void main(){ vec2 a=gl_FragCoord.xy/uS*2.-1.; vec3 d=uF==0?vec3(1.,-a.y,-a.x):uF
   const NC = L ? 144 : 288, NR = L ? 194 : 290, DP = (9.8 / (NR - 3)).toFixed(8), dp = +DP, PT = new Float32Array(NC * 2 * NR * 2), ptab = new THREE.DataTexture(PT, NC * 2, NR, THREE.RGFormat, THREE.FloatType); ptab.internalFormat = 'RG32F'; ptab.minFilter = ptab.magFilter = THREE.NearestFilter; ptab.generateMipmaps = false;
   let kR = -1, kV = -1; const BC2 = 1 / 6.75;
   const paths = (R, V, Qe) => {
-    if (R === kR && V === kV) return; if (V === 9) { U.uTc.value = 0; kR = -1; return; } kR = R; kV = V; const u0 = 1 / R, EX = U.uEx.value;
+    if (R === kR && V === kV) return; kR = R; kV = V; const u0 = 1 / R, EX = U.uEx.value;
     const p0 = th => -Qe * (Math.cos(th) + V) / (R * Math.max(Math.sin(th), 1e-4)), caught = th => { const p = p0(th), ib2 = p * p + u0 * u0 - u0 * u0 * u0; return p <= 0 ? u0 > 2 / 3 && ib2 < BC2 : u0 >= 2 / 3 || ib2 > BC2; };
     let a = 0, b = V > 1 ? Math.acos(-1 / V) : Math.PI; /* past the horizon nothing comes from further round than this */ for (let i = 0; i < 46; i++) { const m = (a + b) / 2; if (caught(m)) b = m; else a = m; } const tc = (a + b) / 2; U.uTc.value = tc;
     for (let s = 0; s < 2; s++) for (let c = 0; c < NC; c++) {
@@ -146,55 +147,27 @@ void main(){
   if(uReal>0.){ float m=dot(col,vec3(.3,.6,.1)); col=mix(col,vec3(1.02,1.,.97)*m,.45*uReal); }
   o=vec4(col*uGain,1.);
 }` });
-  /* The wormhole. A round throat of constant width rho, opening on a sky at either end: ds2 = -dt2 + dl2 + r(l)2 dO2. Light keeps b = rho sin(a), so a ray that
-   * leaves at angle a from the way ahead winds by D tan(a) on its way to the mouth, D away, and by sin(a) K(sin a) after it. Nothing in there is a wall: what looks
-   * like one is the far sky again and again, wound round the throat, finer each time. */
-  U.uD = { value: new THREE.Vector2(6, 2.6) }; U.uWm = { value: 1 }; U.uSh = { value: 9 }; U.uGW = { value: .55 };
-  const core = mat.fragmentShader, WORM = core.slice(core.indexOf('\n'), core.indexOf('void main(){')) + `
-uniform vec2 uD; uniform float uWm, uSh, uGW;
-vec4 silk(vec2 c, vec2 a, vec2 b, vec2 k){ c*=k; c.y=abs(fract(c.y*.5)*2.-1.); return textureGrad(tGas,c,a*k,b*k); }
-vec3 worm(vec3 n, vec3 e, vec3 xb){ float c0=dot(n,e), fr=c0>=0.?1.:-1., ct=max(abs(c0),1e-4), sn=max(sqrt(max(1.-ct*ct,0.)),1e-5); vec3 t=(n-e*c0)/sn, yb=cross(xb,e); vec2 q=vec2(dot(t,xb),dot(t,yb));
-  float D=fr>0.?uD.x:uD.y, a=1., g=ct; for(int i=0;i<4;i++){ float m=.5*(a+g); g=sqrt(a*g); a=m; } float psi=D*sn/ct+sn*1.5707963/a; // K by its mean
-  // the sky at that mouth: ahead another galaxy, its heart a little to one side; behind, ours
-  const vec3 A=vec3(.80,-.60,0.), N=vec3(.36,.48,.80), B=vec3(-.48,-.64,.60); vec3 d0=fr>0.?normalize(A+N*.13+B*.22):normalize(vec3(-.5,.3,.8)), h=normalize(N*.86+B*.5), v1=normalize(h-d0*dot(h,d0)), v2=cross(d0,v1);
-  vec3 dir=d0*cos(psi)+(v2*q.x+v1*q.y)*sin(psi), dX=dFdx(dir), dY=dFdy(dir); vec3 z=deepsky(dir,dX,dY,1.); float m=dot(z,vec3(.3,.6,.1)), deep=smoothstep(.5,3.,psi);
-  z=mix(z,vec3(.70,.87,1.24)*m,.62*deep)*exp(-max(psi-2.2,0.)*.13)*mix(2.7,1.75,deep);
-  // light drawn out along the throat: most of it faint, a little of it bright
-  float L=-log(sn/(1.+ct)), ph=mod(atan(q.y,q.x)+3.1415927+(1.15+uWind)*L+.16*L*L,6.2831853), fw=min(fwidth(ph),fwidth(mod(ph+3.1415927,6.2831853)))/6.2831853, y=9.-L;
-  float l=trail(ph,y,170.,1.5,3.,fw*170.)*.62+trail(ph,y,520.,1.1,17.,fw*520.)*.95`+(L ? '' : '+trail(ph,y,1500.,.8,41.,fw*1500.)*.85')+`; float w=h1(vec3(floor(ph*47.),2.,5.)); vec3 tc=w<.18?vec3(1.16,.96,.72):mix(vec3(.60,.80,1.24),vec3(1.02,1.,.96),w);
-  // and what is too fine to tell apart runs together like silk
-  vec2 w0=vec2(L*.16-uT*.0016,ph/6.2831853), wa=dFdx(w0), wb=dFdy(w0); wa.y-=floor(wa.y+.5); wb.y-=floor(wb.y+.5); vec4 s1=silk(w0,wa,wb,vec2(1.,4.)), s2=silk(w0+vec2(.37,0.),wa,wb,vec2(2.,14.)), s3=silk(w0+vec2(.71,0.),wa,wb,vec2(3.,46.));
-  float body=clamp(s1.x*.8+s2.x*.5-.35,0.,1.3), clump=smoothstep(.34,.80,s1.y*.7+s2.y*.45), fil=body*body*(.55+.9*s3.x)*(.06+1.15*clump), wall=smoothstep(1.3,3.2,psi), lit=exp(-max(psi-1.8,0.)*.33); // the far mouth lights it, so it dims toward you
-  vec3 sc=mix(mix(vec3(.62,.74,1.),vec3(.98,.97,.95),smoothstep(.3,.8,s1.z)),vec3(1.20,.97,.72),.75*exp(-max(psi-1.4,0.)*.55));
-  z*=mix(1.,(.25+.95*body)*(.40+1.1*clump),wall*.8); z+=vec3(1.15,.95,.74)*(.028*exp(-psi*.9)+.012*exp(-psi*.35)); // and a haze of it hangs in the throat
-  return z+(sc*fil*(.045+.95*lit)+tc*l*(.10+.60*lit)*(.45+.55*uStr)*(.35+.9*clump))*wall; }
-`, matW = new THREE.ShaderMaterial({ glslVersion: G3, uniforms: U, depthTest: false, depthWrite: false, transparent: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendEquation: THREE.AddEquation, vertexShader: VS, fragmentShader: HEAD + WORM + `
-void main(){ vec2 s=(gl_FragCoord.xy-uCen)*uK, v=gl_FragCoord.xy/uRes; vec3 n=normalize(uC*vec3(s,-1.)); float k=uWm*smoothstep(0.,.3,acos(clamp(dot(n,uE),-1.,1.))-uTc+uSh); vec3 z=worm(n,-uE,vec3(1.,0.,0.));
-  z*=mix(1.,.62,uA>1.?smoothstep(.46,.12,v.x)*smoothstep(0.,.3,v.y):1.-smoothstep(.22,.52,v.y)); // a little calmer where the words are
-  o=vec4(z*uGW*k,k); }` });
-  // the same place as a shell round the objects: metal and glass mirror it
-  const shell = () => new THREE.Mesh(new THREE.SphereBufferGeometry(40, 48, 32), new THREE.ShaderMaterial({ glslVersion: G3, uniforms: Object.assign({}, U, { uD: { value: new THREE.Vector2(3.4, 4) }, uStr: { value: 1 }, uWind: { value: 0 }, uPR: { value: 1 } }), side: THREE.BackSide, depthWrite: false, vertexShader: 'out vec3 vN; void main(){ vN=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }', fragmentShader: HEAD + 'in vec3 vN;\n' + WORM + 'void main(){ vec3 n=normalize(vN); o=vec4(worm(n,vec3(0.,0.,-1.),vec3(1.,0.,0.))*(1.1+2.2*smoothstep(.8,1.,-n.z)),1.); }' }));
-  const sceneW = quad(matW), scene = quad(mat), X = new THREE.Vector3(), Y = new THREE.Vector3(), Z = new THREE.Vector3();
+  const scene = quad(mat), X = new THREE.Vector3(), Y = new THREE.Vector3(), Z = new THREE.Vector3();
   const ss = (a, b, x) => { x = Math.max(0, Math.min(1, (x - a) / (b - a))); return x * x * (3 - 2 * x); }, mix = (a, b, k) => a + (b - a) * k;
   const S0 = { x: 0, y: 0, k: .2275, el: .085, az: .6, roll: -.13, T: 0 }; // the opening's own view, if it can't be asked: centre in half-heights, slope at half a height
-  return { U, scene, sceneW, shell, cam, gas: gas.texture,
+  return { U, scene, cam, gas: gas.texture,
     // the eye, set: R how far out (1 the horizon); pitch from straight in (0) to level with the ring (half pi); yaw round the way down; roll; el, az where the gas lies; f slope at half a height
     eye(R, vel, Qe, pitch, yaw, roll, el, az, f, w, h, cx, cy) {
       U.uR.value = R; U.uV.value = vel; U.uQ.value = Qe; paths(R, vel, Qe); U.uAz.value = az; U.uE.value.set(0, Math.sin(el), Math.cos(el));
       const cy_ = Math.cos(yaw), sy = Math.sin(yaw); Z.copy(U.uE.value); X.set(1, 0, 0); Y.set(0, Math.cos(el), -Math.sin(el)); const X2 = X.clone().multiplyScalar(cy_).addScaledVector(Y, sy), Y2 = Y.clone().multiplyScalar(cy_).addScaledVector(X, -sy);
       const c = Math.cos(pitch), s = Math.sin(pitch), nz = Z.clone().multiplyScalar(c).addScaledVector(Y2, -s), ny = Y2.clone().multiplyScalar(c).addScaledVector(Z, s), cr = Math.cos(roll), sr = Math.sin(roll), nx = X2.clone().multiplyScalar(cr).addScaledVector(ny, -sr), yy = ny.clone().multiplyScalar(cr).addScaledVector(X2, sr);
       U.uC.value.set(nx.x, yy.x, nz.x, nx.y, yy.y, nz.y, nx.z, yy.z, nz.z); U.uF.value = f; U.uA.value = w / h; U.uRes.value.set(w, h); U.uK.value = 2 * f / h; U.uCen.value.set(w / 2 + (cx || 0), h / 2 + (cy || 0)); },
-    // the view inside. q: 0 at the first stop .. 1 at the last. o: pitch, yaw, roll the camera adds; f; str how drawn out the trails; wind, shut (0..1), flare: the watch's signal
-    far(q, o) { const D = mix(6.2, 2.6, Math.pow(q, .8)), k = Math.pow(1 - (o.shut || 0), 1.5); U.uD.value.set(D * k, (8.8 - D) * k); U.uGW.value = .55 * (1 + (o.flare || 0)); },
-    worm(q, o, t, w, h) { this.far(q, o); U.uStr.value = o.str; U.uWind.value = (o.wind || 0) * 1.6; U.uT.value = 400 + t; U.uWm.value = 1; U.uSh.value = 9; this.eye(1, 9, 1, -.10 + o.pitch, o.yaw, .12 + o.roll, .3, 0, o.f * 1.75, w, h); },
+    // the view inside. q: 0 just past the horizon .. 1 near the centre. o: pitch, yaw, roll the camera adds; f; az0 where the gas was; str how drawn out the trails; wind, shut (0..1), flare: the watch's signal
+    real(q, o, t, w, h) { const R = .90 * Math.pow(.05 / .90, q) * (1 - .8 * (o.shut || 0)), g = mix(.50, .62, q) * (1 + (o.flare || 0)); U.uReal.value = 1; U.uStr.value = o.str; U.uWind.value = (o.wind || 0) * 1.6; U.uExp.value = g; U.uGain.value = g; U.uShift.value = 1; U.uLine.value = 0; U.uT.value = 400 + t; U.uOut.value = 1; U.uTint.value = 0;
+      this.eye(R, Math.sqrt(1 / R), 1, mix(1.22, 1.62, Math.pow(q, .7)) + o.pitch, o.yaw, .20 - .12 * q + o.roll, .2, .6 + 2.1 * q, o.f * 1.55, w, h); return R; },
     // p: 0 the opening's own picture .. 0.55 the horizon .. 1 the centre. V: what the opening shows right now
     pose(p, t, w, h, V, lean, inn) {
-      V = V || S0; const HZ = .55, k = Math.min(1, p / HZ), m = ss(HZ, .96, p); let R; if (p < HZ) R = Math.max(Math.pow(28, 1 - (k * k * .45 + k * .55)), 1.0005); else R = Math.pow(.05, m) * 1.0005;
+      V = V || S0; const HZ = .55, k = Math.min(1, p / HZ), m = ss(HZ, .96, p); let R; if (p < HZ) R = Math.max(Math.pow(28, 1 - (k * k * .45 + k * .55)), 1.0005); else R = Math.pow(.90, m) * 1.0005;
       const go = ss(0, .55, k), be = Math.sqrt(1 / R), vel = R <= 1.001 || go >= 1 ? be : be * go, Qe = go >= 1 || R <= 1.001 ? 1 : Math.sqrt((1 - 1 / R) / (1 - vel * vel));
       const asp = w / h, f1 = mix(.55, .95, ss(.12, .55, p)), f0 = mix(V.k, asp < 1 ? f1 * mix(1.75, 1.35, ss(.1, .5, p)) : f1, ss(.0, .42, p)), ce = 1 - ss(.0, .30, p), lo = lean ? lean.x * .05 * ss(.05, .2, p) : 0;
       let az = V.az + Math.min(p, HZ) * Math.min(p, HZ) * 2.2; const a1 = .6 + 2 * Math.PI * Math.round((az - .6) / (2 * Math.PI)), I = inn || { pitch: 0, yaw: 0, roll: 0, f: .49 };
-      this.eye(R, vel, Qe, mix(ss(.30, .52, p) * .20, -.10 + I.pitch, m), I.yaw * m, mix(mix(V.roll, 0, ss(.12, .6, p)) + lo, .12 + I.roll, m), mix(mix(V.el, mix(.17, .30, ss(.1, .5, p)), ss(.02, .30, p)), .3, m), mix(az, a1, m), mix(f0, I.f * 1.75, m), w, h, V.x * h / 2 * ce, V.y * h / 2 * ce);
-      U.uShift.value = mix(.55 * ss(.12, .5, p), 1, m); U.uLine.value = 1 - ss(1 / 3.2, 1 / 1.9, 1 / R); U.uSky.value = 1; U.uT.value = V.T + 400 + t; U.uGain.value = mix(1.5 * (1 - .32 * ss(.12, .36, p)), .50, m); U.uReal.value = ss(HZ - .02, .80, p); U.uExp.value = .50; U.uStr.value = mix(1, .62, ss(.9, 1, p)); U.uWind.value = 0; if (p > HZ) { this.far(0, {}); U.uD.value.x *= Math.exp(2.4 * (1 - ss(HZ, 1, p))); U.uWm.value = ss(HZ, .74, p); U.uSh.value = -.04 + 1.6 * ss(.84, .99, p); }
+      this.eye(R, vel, Qe, mix(ss(.30, .52, p) * .20, 1.22 + I.pitch, m), I.yaw * m, mix(mix(V.roll, 0, ss(.12, .6, p)) + lo, .20 + I.roll, m), mix(mix(V.el, mix(.17, .30, ss(.1, .5, p)), ss(.02, .30, p)), .2, m), mix(az, a1, m), mix(f0, I.f * 1.55, m), w, h, V.x * h / 2 * ce, V.y * h / 2 * ce);
+      U.uShift.value = mix(.55 * ss(.12, .5, p), 1, m); U.uLine.value = 1 - ss(1 / 3.2, 1 / 1.9, 1 / R); U.uSky.value = 1; U.uT.value = V.T + 400 + t; U.uGain.value = mix(1.5 * (1 - .32 * ss(.12, .36, p)), .50, m); U.uReal.value = ss(HZ - .02, .80, p); U.uExp.value = .50; U.uStr.value = mix(1, .62, ss(.9, 1, p)); U.uWind.value = 0;
       if (V.hot) { U.uHot.value.set(...V.hot); U.uMid.value.set(...V.mid); U.uCool.value.set(...V.cool); U.uTint.value = V.tint * (1 - m); U.uOut.value = mix(V.disc, 1, m); }
       return R; } };
 };
