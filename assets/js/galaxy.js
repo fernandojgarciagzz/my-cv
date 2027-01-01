@@ -518,6 +518,7 @@ void main() { float d = length(gl_PointCoord - 0.5) * 2.0; if (d > 1.0) discard;
         if (reduce) p = ambient ? 0.5 : (window.scrollY > window.innerHeight * 0.6 ? 1.6 : 0);
         if (ambient) p = Math.min(p, 1.4);
         p = clamp(p, 0, 12);
+        if (window.__space && window.__space.hold) p = window.__space.hold(p);              // the fall below the intro keeps the hole in sight
         if (p !== scrollP) { scrollP = p; dirty = true; moved(); }
     }
     window.addEventListener('scroll', readScroll, { passive: true });
@@ -662,7 +663,7 @@ void main() { float d = length(gl_PointCoord - 0.5) * 2.0; if (d > 1.0) discard;
     function markLive() { if (!live) { live = true; root.classList.add('space-live'); } }
     function frame() {
         raf = null;
-        if (!visible || dead || !G) return;
+        if (!visible || dead || !G || root.classList.contains('way-in')) return;
         raf = requestAnimationFrame(frame);
         var now = performance.now();
         if (now - lastDraw < 11) return;                          // 60 frames a second is plenty, also on a 120 Hz screen
@@ -683,6 +684,9 @@ void main() { float d = length(gl_PointCoord - 0.5) * 2.0; if (d > 1.0) discard;
     try { build(); } catch (e) { fallBack(e.message); return; }
     if (G) { var glow = document.querySelector('.space-glow'); if (glow) glow.style.display = 'none'; }
     window.__space = {
+        // for the fall (way/fall.js), which goes on from exactly this picture: where the hole is in CSS pixels, how it is seen, its colours, and how far the gas has turned
+        view: function () { return { x: V.cx / DPR, y: (H - V.sy) / DPR, k: V.k * DPR, el: V.el, az: V.az, roll: ROLL, T: gasT, spin: now_.spin, glow: now_.glow, disc: now_.disc, tint: now_.tint, hot: cur.hot, mid: cur.mid, cool: cur.cool }; },
+        sync: function (T) { gasT = T; },
         form: 'blackhole', rotationY: function () { return V.az || 0; }, explode: function () { return explode; },
         pose: function (el, az) { elTo = null; drag.el = clamp(el, -HALF, HALF); if (az !== undefined) drag.az = az; drag.vx = drag.vy = 0; moved(); dirty = true; start(); },
         // the controls: look() reads, look({ glow: 1.4 }) sets, reset() goes back to the opening look
