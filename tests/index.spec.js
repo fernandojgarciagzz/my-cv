@@ -183,6 +183,26 @@ test.describe('Index — rhythm', () => {
     });
 });
 
+test.describe('Index — inside the black hole', () => {
+    test('the fall sits between the intro and the chapters, and every asset it asks for exists', async ({ page }) => {
+        const missing = [];
+        page.on('response', r => { if (/\/way\//.test(r.url()) && r.status() >= 400) missing.push(r.url()); });
+        await page.goto(BASE, { waitUntil: 'load' });
+        await expect(page.locator('#way')).toHaveCount(1);
+        const order = await page.evaluate(() => { const i = document.getElementById('intro'), w = document.getElementById('way'), c = document.getElementById('chapters'); return !!(i.compareDocumentPosition(w) & 4) && !!(w.compareDocumentPosition(c) & 4); });
+        expect(order).toBe(true);
+        await page.waitForTimeout(4000);
+        expect(missing).toEqual([]);
+    });
+
+    test('the plain page is always one press away', async ({ page }) => {
+        await page.goto(BASE, { waitUntil: 'load' });
+        await expect(page.locator('#waySkip')).toHaveCount(1);
+        await expect(page.locator('#wayList')).toHaveCount(1);
+        for (const a of ANCHORS) await expect(page.locator(`#${a}`)).toHaveCount(1);
+    });
+});
+
 test.describe('Index — reduced motion', () => {
     test.use({ reducedMotion: 'reduce' });
     test('reveals show their final state and the morph is static', async ({ page }) => {

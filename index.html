@@ -16,8 +16,9 @@
     <link rel="preconnect" href="https://cdnjs.cloudflare.com">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js" defer></script>
-    <script src="assets/js/galaxy.js?v=21" defer></script>
+    <script src="assets/js/galaxy.js?v=22" defer></script>
     <script src="assets/js/hole-controls.js?v=1" defer></script>
+    <link rel="stylesheet" href="way/way.css?v=5">
     <link rel="stylesheet" href="assets/css/monkey.css?v=9">
     <script src="assets/js/monkey.js?v=6" defer></script>
     <script src="assets/js/ambient.js?v=9" defer></script>
@@ -696,6 +697,15 @@
             .chapters { --route: 1; }
         }
     </style>
+    <script src="way/content.js?v=5" defer></script>
+    <script src="way/kit3d.js?v=5" defer></script>
+    <script src="way/mono.js?v=5" defer></script>
+    <script src="way/fall.js?v=5" defer></script>
+    <script src="way/inside.js?v=5" defer></script>
+    <script src="way/post.js?v=5" defer></script>
+    <script src="way/things.js?v=5" defer></script>
+    <script src="way/books.js?v=5" defer></script>
+    <script src="way/app.js?v=5" defer></script>
 </head>
 <body>
     <script>
@@ -807,6 +817,7 @@
                 </div>
             </div>
         </div>
+        <div class="hero-hint intro-hint" aria-hidden="true"><span>Scroll</span><i></i></div>
     </section>
 
     <!-- MORPH INTERLUDE: Intelligence → Agents → Process → Orchestration -->
@@ -821,6 +832,21 @@
         </div>
     </section>
 
+    <section id="way" aria-label="Inside the black hole">
+    <div class="hold">
+        <canvas id="wayCanvas" aria-hidden="true"></canvas>
+        <div id="wayWords"></div>
+        <div id="wayTags"></div>
+        <p id="wayCap" aria-live="polite"></p>
+        <p id="wayR" aria-hidden="true"></p>
+        <button id="wayCue" type="button" aria-label="Scroll to the next stop"><span>Scroll</span><i aria-hidden="true"></i></button>
+        <button id="waySkip" type="button">Go straight to the work</button>
+        <div id="wayBar"><p id="wayClock" aria-hidden="true"></p><div id="wayNav" role="group" aria-label="Moments"></div><button id="wayList" type="button"><span class="w">Read as a page</span><span class="n">Text</span></button></div>
+        <aside id="wayPanel" role="dialog" aria-label="Details" inert><button class="close" type="button"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M12 5l-7 7 7 7"/></svg>Back</button><div class="body" tabindex="-1"></div></aside>
+    </div>
+    <div id="wayFall"></div>
+    <div id="wayInside"></div>
+</section>
     <div class="chapters" id="chapters">
     <div class="route" aria-hidden="true"></div>
 
@@ -865,7 +891,7 @@
                         <p class="timeline-role">Solutions Product Manager · May 2026 – Present · Remote — Mexico</p>
                         <ul class="timeline-bullets">
                             <li><strong>Process-to-Blueprint Tooling:</strong> Build and maintain a Claude Code plugin that turns a plain-English process description into a production-ready workflow blueprint: domain research, process map, full specification and generation, with two human approval gates and an end-to-end dry-run QA. Adopted across the team over 20+ releases, reviewing and merging contributor pull requests.</li>
-                            <li><strong>Blueprint Visualization:</strong> Reverse-engineered a proprietary blueprint file format with no public spec into a standalone tool that renders any blueprint as an interactive map of stages, tasks, dependencies, forms and agent prompts. Used by teammates up to engineering leadership and being formalized as an internal Slack app.</li>
+                            <li><strong>Blueprint Visualization:</strong> Built a standalone tool that turns complex blueprints into an interactive map of stages, tasks, dependencies, forms and agent prompts. Used by teammates up to engineering leadership and being formalized as an internal Slack app.</li>
                             <li><strong>Support Triage Automation:</strong> Automated support-request intake for the AI Solutions practice with a Slack skill that classifies every incoming request, routes the simple ones straight to the knowledge agent, and escalates the rest to the solution team with a status card posted in the same channel.</li>
                             <li><strong>Platform Strategy &amp; Delivery:</strong> Co-drive a recurring platform gap analysis that turns architectural constraints and agent-capability limits into a prioritized, trackable backlog, and deliver production blueprints for enterprise customers across finance, procurement and supply chain, several on same-week turnarounds.</li>
                         </ul>
@@ -969,9 +995,9 @@
                 <p class="section-desc reveal">If it can be built with AI, I'll build it. These are in use today.</p>
                 <div class="card-grid">
                     <div class="card reveal"><div class="agent-type">tool::solutions_architect</div><h3>Process-to-Blueprint Plugin</h3><p>Describe a business process in plain English. The plugin researches the domain, drafts the process map, specifies every field and handoff, and generates a ready-to-import workflow blueprint, with two human approval gates and a dry-run QA that walks the whole thing end to end. Built and maintained with Claude Code, adopted across my team, contributor PRs reviewed by me.</p></div>
-                    <div class="card reveal" style="--d: 0.08s"><div class="agent-type">tool::blueprint_map</div><h3>Blueprint Map</h3><p>A proprietary blueprint format with no public spec, reverse-engineered into an interactive map: stages, tasks, the full dependency graph, forms, fields and agent prompts on one screen. Used by teammates up to engineering leadership, now becoming an internal Slack app.</p></div>
+                    <div class="card reveal" style="--d: 0.08s"><div class="agent-type">tool::blueprint_map</div><h3>Blueprint Map</h3><p>Turns complex blueprints into an interactive map: stages, tasks, the full dependency graph, forms, fields and agent prompts on one screen. Used by teammates up to engineering leadership, now becoming an internal Slack app.</p></div>
                     <div class="card reveal" style="--d: 0.16s"><div class="agent-type">tool::front_desk</div><h3>Operations Brain</h3><p>A Claude Code plugin and knowledge vault that answers from live documentation or points to the exact tool and command. Read-only by design: it advises, it never touches production.</p></div>
-                    <div class="card reveal" style="--d: 0.24s"><div class="agent-type">agent::knowledge // agent::triage</div><h3>Knowledge &amp; Triage Agents</h3><p>A Slack-native Q&amp;A agent for a 100+ person team, grounded strictly in two authorized sources so it cannot invent answers, and a triage skill that classifies incoming support requests and routes or escalates them with a status card in the same channel.</p></div>
+                    <div class="card reveal" style="--d: 0.24s"><div class="agent-type">agent::knowledge // agent::triage</div><h3>Agentforce How-To Agent</h3><p>A Slack-native Q&amp;A agent for a 100+ person team, grounded strictly in two authorized sources so it cannot invent answers, and a triage skill that classifies incoming support requests and routes or escalates them with a status card in the same channel.</p></div>
                     <div class="card reveal" style="--d: 0.32s"><div class="agent-type">site::this_one</div><h3>This Site</h3><p>A black hole made of sixty thousand particles, a record you can flip and play, a CV that prints on two pages. Built with Claude Code, tested with Playwright, <a href="https://github.com/fernandojgarciagzz/my-cv" target="_blank" rel="noopener">source on GitHub</a>.</p></div>
                     <div class="card reveal" style="--d: 0.4s"><div class="agent-type">album::roho // game::playground</div><h3>Roho &amp; the Playground</h3><p>Five tracks of my own with their own player at <a href="music.html">Roho</a>, and a <a href="playground.html">playground</a> game that lives behind a pixel robot. The creator side, in code.</p></div>
                 </div>
@@ -1151,6 +1177,8 @@
     </div><!-- /chapters -->
     </div><!-- /page -->
 
+    <button id="wayBack" type="button">Back inside the black hole</button>
+
     <!-- A decorative companion joins the journey at About. Controls remain accessible. -->
     <aside class="monkey-companion" id="monkeyCompanion" aria-label="Astronaut companion" aria-describedby="monkeyCredit" hidden>
         <button class="monkey-launcher" id="monkeyOptions" type="button" aria-label="Astronaut options" aria-expanded="false" aria-controls="monkeyPanel" title="Astronaut options">
@@ -1222,7 +1250,7 @@
                             <p class="cv-role-t">Solutions Product Manager · Current</p>
                             <ul>
                                 <li><b>Process-to-Blueprint Tooling:</b> Build and maintain a Claude Code plugin that turns a plain-English process description into a production-ready workflow blueprint, with two human approval gates and an end-to-end dry-run QA. Adopted across the team over 20+ releases, reviewing and merging contributor pull requests.</li>
-                                <li><b>Blueprint Visualization:</b> Reverse-engineered a proprietary blueprint format with no public spec into an interactive map of stages, tasks, dependencies, forms and agent prompts, used up to engineering leadership and becoming an internal Slack app.</li>
+                                <li><b>Blueprint Visualization:</b> Built a tool that turns complex blueprints into an interactive map of stages, tasks, dependencies, forms and agent prompts, used up to engineering leadership and becoming an internal Slack app.</li>
                                 <li><b>Support Triage Automation:</b> Automated support-request intake for the AI Solutions practice with a Slack skill that classifies every request, routes the simple ones to the knowledge agent, and escalates the rest with a status card in the same channel.</li>
                                 <li><b>Platform Strategy &amp; Delivery:</b> Co-drive a recurring platform gap analysis into a prioritized backlog, and deliver production blueprints for enterprise customers across finance, procurement and supply chain, several on same-week turnarounds.</li>
                             </ul>
@@ -1315,9 +1343,9 @@
                     <div class="cv-block">
                         <h2 class="cv-h">Selected Work</h2>
                         <p class="cv-kv"><b>Process-to-Blueprint Plugin</b>Plain English to a production-ready blueprint: two approval gates, dry-run QA. Claude Code; adopted across the team.</p>
-                        <p class="cv-kv"><b>Blueprint Map</b>A proprietary format with no public spec, reverse-engineered into an interactive map of stages, tasks and dependencies.</p>
+                        <p class="cv-kv"><b>Blueprint Map</b>Turns complex blueprints into an interactive map of stages, tasks and dependencies.</p>
                         <p class="cv-kv"><b>Operations Brain</b>Read-only Claude Code plugin and vault: answers from live docs, or points to the exact command.</p>
-                        <p class="cv-kv"><b>Knowledge &amp; Triage Agents</b>Slack Q&amp;A grounded in two sources for a 100+ person team; automated support triage.</p>
+                        <p class="cv-kv"><b>Agentforce How-To Agent</b>Slack Q&amp;A grounded in two sources for a 100+ person team; automated support triage.</p>
                         <p class="cv-kv"><b>This site</b>Particle black hole, 3D record, this CV. Claude Code and Playwright; <a href="https://github.com/fernandojgarciagzz/my-cv">source on GitHub</a>.</p>
                     </div>
                     <div class="cv-block">
