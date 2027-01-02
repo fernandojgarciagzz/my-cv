@@ -5,10 +5,8 @@
  * u'' = -u + 3/2 u^2 (u = 1/r, horizon at r = 1) holds on both sides of the horizon, so the same code carries the
  * eye outside, through, and down to the centre. The eye starts at rest and ends in free fall, so the bending
  * forward of the sky and the shift of the colours come in as they would.
- * Past the horizon nothing new is made up: the same equations go on. What is ahead stays black, and the whole sky
- * outside is squeezed into one bright ring at eye level, which thins to a line as r goes to 0. Two things are drawn
- * out of proportion and no more: starlight leaves trails, as in a long exposure, and the trails are swept round, as
- * a hole that spins would do. real() is that view, and pose() runs into it after the horizon without a cut. */
+ * Past the horizon the same equations go on while the sky outside is squeezed into a ring that sweeps out past the eye.
+ * In the dark ahead the way inside opens; inside.js draws that. One thing is out of proportion: starlight leaves trails. */
 window.Fall = function (r, opt) {
   const L = opt.lite, HEAD = 'precision highp float; precision highp int; precision highp sampler2D;\n', G3 = THREE.GLSL3, VS = 'void main(){ gl_Position=vec4(position.xy,0.,1.); }';
   const cam = new THREE.Camera(), quad = m => { const q = new THREE.Mesh(new THREE.PlaneBufferGeometry(2, 2), m), s = new THREE.Scene(); q.frustumCulled = false; s.add(q); return s; };
@@ -45,7 +43,7 @@ void main() {
     o = clamp(vec4(strands, clouds, micro, wisps), 0.0, 1.0);
 }` });
   const old = r.getRenderTarget(); r.setRenderTarget(gas); r.render(quad(bake), cam); r.setRenderTarget(old); bake.dispose();
-  const SB = L ? 512 : 1024, sky6 = new THREE.WebGLCubeRenderTarget(SB, { minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: true, depthBuffer: false });
+  const SB = L ? 768 : 2048, sky6 = new THREE.WebGLCubeRenderTarget(SB, { minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: true, depthBuffer: false });
   { // The galaxy of the sky inside, seen edge on: its bulge, its dust lanes. Painted once on the six sides of a cube. a: how crowded with stars
     const m6 = new THREE.ShaderMaterial({ glslVersion: G3, depthTest: false, depthWrite: false, uniforms: { uF: { value: 0 }, uS: { value: SB } }, vertexShader: VS, fragmentShader: HEAD + `uniform int uF; uniform float uS; out vec4 o;
 float h1(vec3 p){ p=fract(p*vec3(.1031,.1030,.0973)); p+=dot(p,p.yxz+33.33); return fract((p.x+p.y)*p.z); }
@@ -61,7 +59,7 @@ void main(){ vec2 a=gl_FragCoord.xy/uS*2.-1.; vec3 d=uF==0?vec3(1.,-a.y,-a.x):uF
   const NC = L ? 144 : 288, NR = L ? 194 : 290, DP = (9.8 / (NR - 3)).toFixed(8), dp = +DP, PT = new Float32Array(NC * 2 * NR * 2), ptab = new THREE.DataTexture(PT, NC * 2, NR, THREE.RGFormat, THREE.FloatType); ptab.internalFormat = 'RG32F'; ptab.minFilter = ptab.magFilter = THREE.NearestFilter; ptab.generateMipmaps = false;
   let kR = -1, kV = -1; const BC2 = 1 / 6.75;
   const paths = (R, V, Qe) => {
-    if (R === kR && V === kV) return; kR = R; kV = V; const u0 = 1 / R, EX = U.uEx.value;
+    if (R === kR && V === kV) return; if (V === 9) { U.uTc.value = 0; kR = -1; return; } kR = R; kV = V; const u0 = 1 / R, EX = U.uEx.value;
     const p0 = th => -Qe * (Math.cos(th) + V) / (R * Math.max(Math.sin(th), 1e-4)), caught = th => { const p = p0(th), ib2 = p * p + u0 * u0 - u0 * u0 * u0; return p <= 0 ? u0 > 2 / 3 && ib2 < BC2 : u0 >= 2 / 3 || ib2 > BC2; };
     let a = 0, b = V > 1 ? Math.acos(-1 / V) : Math.PI; /* past the horizon nothing comes from further round than this */ for (let i = 0; i < 46; i++) { const m = (a + b) / 2; if (caught(m)) b = m; else a = m; } const tc = (a + b) / 2; U.uTc.value = tc;
     for (let s = 0; s < 2; s++) for (let c = 0; c < NC; c++) {
@@ -147,6 +145,7 @@ void main(){
   if(uReal>0.){ float m=dot(col,vec3(.3,.6,.1)); col=mix(col,vec3(1.02,1.,.97)*m,.45*uReal); }
   o=vec4(col*uGain,1.);
 }` });
+  U.uWm = { value: 1 }; U.uSh = { value: 9 }; // how far the way in has opened in the dark of the hole, for inside.js
   const scene = quad(mat), X = new THREE.Vector3(), Y = new THREE.Vector3(), Z = new THREE.Vector3();
   const ss = (a, b, x) => { x = Math.max(0, Math.min(1, (x - a) / (b - a))); return x * x * (3 - 2 * x); }, mix = (a, b, k) => a + (b - a) * k;
   const S0 = { x: 0, y: 0, k: .2275, el: .085, az: .6, roll: -.13, T: 0 }; // the opening's own view, if it can't be asked: centre in half-heights, slope at half a height
@@ -157,17 +156,14 @@ void main(){
       const cy_ = Math.cos(yaw), sy = Math.sin(yaw); Z.copy(U.uE.value); X.set(1, 0, 0); Y.set(0, Math.cos(el), -Math.sin(el)); const X2 = X.clone().multiplyScalar(cy_).addScaledVector(Y, sy), Y2 = Y.clone().multiplyScalar(cy_).addScaledVector(X, -sy);
       const c = Math.cos(pitch), s = Math.sin(pitch), nz = Z.clone().multiplyScalar(c).addScaledVector(Y2, -s), ny = Y2.clone().multiplyScalar(c).addScaledVector(Z, s), cr = Math.cos(roll), sr = Math.sin(roll), nx = X2.clone().multiplyScalar(cr).addScaledVector(ny, -sr), yy = ny.clone().multiplyScalar(cr).addScaledVector(X2, sr);
       U.uC.value.set(nx.x, yy.x, nz.x, nx.y, yy.y, nz.y, nx.z, yy.z, nz.z); U.uF.value = f; U.uA.value = w / h; U.uRes.value.set(w, h); U.uK.value = 2 * f / h; U.uCen.value.set(w / 2 + (cx || 0), h / 2 + (cy || 0)); },
-    // the view inside. q: 0 just past the horizon .. 1 near the centre. o: pitch, yaw, roll the camera adds; f; az0 where the gas was; str how drawn out the trails; wind, shut (0..1), flare: the watch's signal
-    real(q, o, t, w, h) { const R = .90 * Math.pow(.05 / .90, q) * (1 - .8 * (o.shut || 0)), g = mix(.50, .62, q) * (1 + (o.flare || 0)); U.uReal.value = 1; U.uStr.value = o.str; U.uWind.value = (o.wind || 0) * 1.6; U.uExp.value = g; U.uGain.value = g; U.uShift.value = 1; U.uLine.value = 0; U.uT.value = 400 + t; U.uOut.value = 1; U.uTint.value = 0;
-      this.eye(R, Math.sqrt(1 / R), 1, mix(1.22, 1.62, Math.pow(q, .7)) + o.pitch, o.yaw, .20 - .12 * q + o.roll, .2, .6 + 2.1 * q, o.f * 1.55, w, h); return R; },
     // p: 0 the opening's own picture .. 0.55 the horizon .. 1 the centre. V: what the opening shows right now
     pose(p, t, w, h, V, lean, inn) {
-      V = V || S0; const HZ = .55, k = Math.min(1, p / HZ), m = ss(HZ, .96, p); let R; if (p < HZ) R = Math.max(Math.pow(28, 1 - (k * k * .45 + k * .55)), 1.0005); else R = Math.pow(.90, m) * 1.0005;
+      V = V || S0; const HZ = .55, k = Math.min(1, p / HZ), m = ss(HZ, .96, p); let R; if (p < HZ) R = Math.max(Math.pow(28, 1 - (k * k * .45 + k * .55)), 1.0005); else R = Math.pow(.05, m) * 1.0005;
       const go = ss(0, .55, k), be = Math.sqrt(1 / R), vel = R <= 1.001 || go >= 1 ? be : be * go, Qe = go >= 1 || R <= 1.001 ? 1 : Math.sqrt((1 - 1 / R) / (1 - vel * vel));
       const asp = w / h, f1 = mix(.55, .95, ss(.12, .55, p)), f0 = mix(V.k, asp < 1 ? f1 * mix(1.75, 1.35, ss(.1, .5, p)) : f1, ss(.0, .42, p)), ce = 1 - ss(.0, .30, p), lo = lean ? lean.x * .05 * ss(.05, .2, p) : 0;
       let az = V.az + Math.min(p, HZ) * Math.min(p, HZ) * 2.2; const a1 = .6 + 2 * Math.PI * Math.round((az - .6) / (2 * Math.PI)), I = inn || { pitch: 0, yaw: 0, roll: 0, f: .49 };
-      this.eye(R, vel, Qe, mix(ss(.30, .52, p) * .20, 1.22 + I.pitch, m), I.yaw * m, mix(mix(V.roll, 0, ss(.12, .6, p)) + lo, .20 + I.roll, m), mix(mix(V.el, mix(.17, .30, ss(.1, .5, p)), ss(.02, .30, p)), .2, m), mix(az, a1, m), mix(f0, I.f * 1.55, m), w, h, V.x * h / 2 * ce, V.y * h / 2 * ce);
-      U.uShift.value = mix(.55 * ss(.12, .5, p), 1, m); U.uLine.value = 1 - ss(1 / 3.2, 1 / 1.9, 1 / R); U.uSky.value = 1; U.uT.value = V.T + 400 + t; U.uGain.value = mix(1.5 * (1 - .32 * ss(.12, .36, p)), .50, m); U.uReal.value = ss(HZ - .02, .80, p); U.uExp.value = .50; U.uStr.value = mix(1, .62, ss(.9, 1, p)); U.uWind.value = 0;
+      this.eye(R, vel, Qe, mix(ss(.30, .52, p) * .20, -.10 + I.pitch, m), I.yaw * m, mix(mix(V.roll, 0, ss(.12, .6, p)) + lo, .12 + I.roll, m), mix(mix(V.el, mix(.17, .30, ss(.1, .5, p)), ss(.02, .30, p)), .3, m), mix(az, a1, m), mix(f0, I.f * 1.75, m), w, h, V.x * h / 2 * ce, V.y * h / 2 * ce);
+      U.uShift.value = mix(.55 * ss(.12, .5, p), 1, m); U.uLine.value = 1 - ss(1 / 3.2, 1 / 1.9, 1 / R); U.uSky.value = 1; U.uT.value = V.T + 400 + t; U.uGain.value = mix(1.5 * (1 - .32 * ss(.12, .36, p)), .50, m); U.uReal.value = ss(HZ - .02, .80, p); U.uExp.value = .50; U.uStr.value = mix(1, .62, ss(.9, 1, p)); U.uWind.value = 0; if (p > HZ) { U.uWm.value = ss(HZ, .74, p); U.uSh.value = -.04 + 1.6 * ss(.84, .99, p); }
       if (V.hot) { U.uHot.value.set(...V.hot); U.uMid.value.set(...V.mid); U.uCool.value.set(...V.cool); U.uTint.value = V.tint * (1 - m); U.uOut.value = mix(V.disc, 1, m); }
       return R; } };
 };
